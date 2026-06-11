@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Ghost Browser WiX v4 Installer Definition -->
+<!-- Placeholder â€” will be completed in Phase 6 -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Ghost Browser"
+           Manufacturer="Ghost Browser Project"
+           Version="1.0.0.0"
+           UpgradeCode="A1B2C3D4-E5F6-7890-ABCD-EF1234567890"
+           Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version is installed." />
+    <Feature Id="CoreBinaries" Title="Core Browser" Level="1">
+      <!-- TODO: Component refs for ghost_browser.exe, ghost_renderer.exe etc -->
+    </Feature>
+    <Feature Id="AIModel" Title="AI Features (700MB)" Level="1000">
+      <!-- Optional â€” user selects during install -->
+    </Feature>
+  </Package>
+</Wix>

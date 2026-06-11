@@ -1,0 +1,11 @@
+{
+  "title": "Ghost Browser",
+  "icon": "assets/ui/icons/ghost-browser.icns",
+  "background": "assets/ui/dmg_background.png",
+  "icon-size": 80,
+  "contents": [
+    { "x": 180, "y": 170, "type": "file", "path": "Ghost Browser.app" },
+    { "x": 480, "y": 170, "type": "link", "path": "/Applications" }
+  ],
+  "format": "UDBZ"
+}

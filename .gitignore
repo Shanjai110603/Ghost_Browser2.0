@@ -1,0 +1,98 @@
+# ============================================
+# Ghost Browser .gitignore
+# Multi-language C++ / Go / Swift / Python
+# ============================================
+
+# --- Build output ---
+build/
+out/
+cmake-build-*/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.d
+compile_commands.json
+
+# --- CMake ---
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Makefile
+*.cmake
+!CMakeLists.txt
+!vcpkg.json
+!vcpkg-configuration.json
+
+# --- vcpkg ---
+vcpkg_installed/
+vcpkg/
+
+# --- IDE ---
+.vs/
+.vscode/
+*.sln
+*.vcxproj*
+*.user
+*.suo
+*.ncb
+*.opensdf
+*.sdf
+.idea/
+*.swp
+*.swo
+*~
+.cache/
+.ccls-cache/
+
+# --- Binary assets (fetched by scripts/fetch_assets.py) ---
+assets/tor/*.exe
+assets/tor/tor-linux-*
+assets/tor/tor-macos-*
+assets/tor/obfs4proxy*
+assets/models/*.gguf
+assets/blocklists/*.txt
+assets/llama/
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.lnk
+
+# --- Python ---
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# --- Go ---
+vendor/
+*.test
+
+# --- Logs ---
+*.log
+logs/
+
+# --- Installer output ---
+installers/windows/*.msi
+installers/windows/*.exe
+installers/linux/*.deb
+installers/linux/*.rpm
+installers/linux/*.AppImage
+installers/macos/*.dmg
+
+# --- Temporary ---
+*.tmp
+*.temp
+*.bak
+*.swp

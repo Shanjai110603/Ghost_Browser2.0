@@ -1,0 +1,11 @@
+Package: ghost-browser
+Version: 1.0.0-1
+Section: web
+Priority: optional
+Architecture: amd64
+Depends: libc6 (>= 2.31), libgtk-4-1, libwebkit2gtk-4.1-0, libssl3
+Maintainer: Ghost Browser Project <dev@ghostbrowser.app>
+Description: Ghost Secure Browser
+ Privacy-first native web browser with integrated Tor support,
+ local AI inference, hardware-backed credential storage, and
+ multi-process sandbox architecture.
