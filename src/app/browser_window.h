@@ -12,6 +12,7 @@
 #include "app/downloads.h"
 #include "app/privacy.h"
 #include "app/tab.h"
+#include "app/tor.h"
 #include "app/web_environment.h"
 #include "app/win_util.h"
 #include "core/commands.h"
@@ -70,6 +71,7 @@ private:
     void Layout();
 
     void Execute(const UiMessage& message);
+    bool RunShortcut(const KeyChord& chord, bool later);
 
     // Built-in pages, in browser_pages.cpp
     bool ExecutePageCommand(const UiMessage& message);
@@ -90,6 +92,13 @@ private:
     void SetProtection(const std::string& site, bool on);
     void AskForNormalDns();
 
+    // Tor
+    void TorChanged();
+    void StartTor();
+    void DropTorPages();
+    void NewTorIdentity(bool ask);
+
+
     void ShowMainMenu();
     void ShowTabMenu(TabId id);
 
@@ -109,6 +118,7 @@ private:
     HWND ParentWindow() override { return hwnd_; }
     TabState* StateOf(TabId id) override { return model_.Find(id); }
     Privacy& PrivacyOf() override { return *privacy_; }
+    bool TorReady() override { return tor_->ready(); }
     void TabChanged(TabId id) override;
     void TabReady(TabId id) override;
     void TabCloseRequested(TabId id) override;
@@ -141,6 +151,8 @@ private:
     std::unique_ptr<Store> store_;
     std::shared_ptr<Mailbox> mailbox_ = std::make_shared<Mailbox>();
     std::unique_ptr<Privacy> privacy_;
+    std::unique_ptr<TorService> tor_;
+    std::map<const WebEnvironment*, std::weak_ptr<TorService::Circuit>> circuits_;
     ULONGLONG dns_asked_ = 0;
     std::unique_ptr<DownloadManager> downloads_;
     std::filesystem::path download_folder_;  // replaces the user's folder in the self test

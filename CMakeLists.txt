@@ -36,6 +36,7 @@ add_library(ghost_core STATIC
     src/core/store.cpp
     src/core/suffix_list.cpp
     src/core/tab_model.cpp
+    src/core/tor.cpp
     src/core/url.cpp)
 target_include_directories(ghost_core PUBLIC src)
 target_include_directories(ghost_core SYSTEM PUBLIC "${GHOST_DEPS}/include")
@@ -43,7 +44,7 @@ target_link_libraries(ghost_core PUBLIC sqlite3)
 
 # Encrypted DNS and the local proxy. Portable too, so it can be tested anywhere.
 find_package(Threads REQUIRED)
-add_library(ghost_net STATIC src/net/resolver.cpp src/net/socks_proxy.cpp)
+add_library(ghost_net STATIC src/net/resolver.cpp src/net/socks_proxy.cpp src/net/tor_control.cpp)
 target_link_libraries(ghost_net PUBLIC ghost_core Threads::Threads)
 if(WIN32)
     target_compile_definitions(ghost_net PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)

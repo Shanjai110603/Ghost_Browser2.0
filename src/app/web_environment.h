@@ -21,9 +21,10 @@ public:
     using Ready = std::function<void(HRESULT, ICoreWebView2Environment*)>;
     using Gone = std::function<void(const std::filesystem::path&)>;
 
+    // `language` is what websites are told; empty for the one Windows uses.
     // `gone` runs when the last user of the environment lets go of it.
-    WebEnvironment(std::filesystem::path folder, std::wstring arguments, Gone gone = nullptr)
-        : folder_(std::move(folder)), arguments_(std::move(arguments)), gone_(std::move(gone)) {}
+    WebEnvironment(std::filesystem::path folder, std::wstring arguments, Gone gone = nullptr, std::wstring language = L"")
+        : folder_(std::move(folder)), arguments_(std::move(arguments)), language_(std::move(language)), gone_(std::move(gone)) {}
     ~WebEnvironment();
     WebEnvironment(const WebEnvironment&) = delete;
     WebEnvironment& operator=(const WebEnvironment&) = delete;
@@ -40,7 +41,7 @@ private:
     void Finish(HRESULT hr, ICoreWebView2Environment* environment);
 
     std::filesystem::path folder_;
-    std::wstring arguments_;
+    std::wstring arguments_, language_;
     Gone gone_;
     ComPtr<ICoreWebView2Environment> environment_;
     std::vector<Ready> waiting_;

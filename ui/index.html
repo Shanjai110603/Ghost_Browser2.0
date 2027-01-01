@@ -55,7 +55,15 @@
     <button data-mode="normal"><strong>Normal</strong><span>Keeps you signed in. Tabs come back next time.</span></button>
     <button data-mode="stealth"><strong>Stealth</strong><span>Cookies and cache are dropped when its tabs close.</span></button>
     <button data-mode="isolated"><strong>Isolated</strong><span>Its own browser process and a folder deleted on close.</span></button>
+    <button data-mode="tor"><strong>Tor</strong><span>Hides your IP address from websites. Slower. Not as private as Tor Browser.</span></button>
   </div>
+</main>
+<main id="tor" hidden>
+  <h1 id="tor-title"></h1>
+  <progress id="tor-progress" max="100" aria-label="Connecting to Tor"></progress>
+  <p id="tor-text" role="status"></p>
+  <p id="tor-hint"></p>
+  <div><button id="tor-retry" class="primary">Try again</button> <button id="tor-settings" class="outline">Bridge settings</button></div>
 </main>
 <main id="crashed" hidden>
   <h1>This page stopped working</h1>
@@ -92,9 +100,18 @@
     <label class="row"><span>Make fingerprinting harder<small>Gives each site different canvas, graphics and audio readings. Your device can still be recognised in other ways.</small></span><input type="checkbox" data-setting="fingerprint"></label>
     <label class="row"><span>Encrypted DNS<small id="dns-status"></small></span><select data-setting="dns"><option value="quad9">Quad9</option><option value="cloudflare">Cloudflare</option><option value="system">Off, use Windows</option></select></label>
   </section>
+  <section id="tor-section">
+    <h2>Tor</h2>
+    <label class="row"><span>Bridge<small>Hides from your network that you use Tor, and can help where Tor is blocked.</small></span><select data-setting="torBridge"><option value="none">None, connect directly</option><option value="snowflake">Snowflake</option><option value="obfs4">obfs4</option><option value="meek">meek</option><option value="custom">My own bridges</option></select></label>
+    <form id="bridge-form" hidden>
+      <label for="bridge-lines">Your bridge lines, one per line</label>
+      <textarea id="bridge-lines" rows="4" spellcheck="false" autocomplete="off" placeholder="obfs4 192.0.2.1:443 …"></textarea>
+      <button class="outline">Save bridges</button>
+    </form>
+  </section>
   <section>
     <h2>History</h2>
-    <label class="row"><span>Remember pages I visit<small>Stealth and Isolated tabs are never recorded.</small></span><input type="checkbox" data-setting="saveHistory"></label>
+    <label class="row"><span>Remember pages I visit<small>Stealth, Isolated and Tor tabs are never recorded.</small></span><input type="checkbox" data-setting="saveHistory"></label>
     <label class="row"><span>Delete history after</span><select data-setting="historyDays"><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">1 year</option><option value="0">Never</option></select></label>
   </section>
   <section id="clear-data">

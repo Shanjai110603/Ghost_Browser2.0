@@ -116,15 +116,26 @@ bool BrowserWindow::ExecutePageCommand(const UiMessage& m) {
 
         case Command::LoadSettings: SendSettings(); return true;
         case Command::SetSetting:
-            if (!store_->SetSetting(m.name, m.text)) Notice("This setting could not be saved.");
+            if (!store_->SetSetting(m.name, m.text)) Notice(m.name == "torBridgeLines" ? "These are not valid bridge lines. Paste them exactly as you received them." : "This setting could not be saved.");
             else if (m.name == "historyDays") store_->ExpireHistory(Now());
             else if (m.name == "fingerprint") for (auto& [id, tab] : tabs_) tab->RefreshScript(nullptr);
             else if (m.name == "dns") {
                 privacy_->DnsSettingChanged();
                 PageChanged("settings");
+            } else if (m.name.starts_with("torBridge")) {
+                PageChanged("settings");
+                const bool waiting = std::any_of(model_.tabs().begin(), model_.tabs().end(), [](const TabState& t) { return t.mode == SecurityMode::Tor; });
+                if (tor_->ready()) {
+                    Notice("Saved. Restart the browser to use it.");
+                } else if (tor_->status().state != TorStatus::State::Off) {
+                    tor_->Stop();
+                    if (waiting) StartTor();
+                }
             }
             return true;
         case Command::SetProtection: SetProtection(m.text, m.allow); return true;
+        case Command::RestartTor: StartTor(); return true;
+        case Command::NewIdentity: NewTorIdentity(true); return true;
         case Command::UpdateLists:
             privacy_->UpdateLists([this](bool ok) {
                 Notice(ok ? "Filter lists updated." : "The filter lists could not be updated. The current ones stay in use.");
@@ -310,6 +321,8 @@ void BrowserWindow::RunDownloadAction(uint32_t id, const std::string& action) {
         }
         return;
     }
+    if (d.mode == SecurityMode::Tor && MessageBoxW(hwnd_, L"The program that opens this file doesn't use Tor. If the file loads anything from the internet, your real IP address is visible.\n\nOpen it anyway?",
+                                                  L"Ghost Browser", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
     if (IsRiskyFile(d.path)) {
         const auto text = L"\"" + ToWide(FileNameOf(d.path)) + L"\" can run programs and change your PC.\n\nOpen it only if you trust where it came from. Open it now?";
         if (MessageBoxW(hwnd_, text.c_str(), L"Ghost Browser", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;

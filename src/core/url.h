@@ -36,4 +36,7 @@ std::string OriginOf(std::string_view url);
 // the saved session, which must not be able to open anything else.
 bool IsWebUrl(std::string_view url);
 
+// Addresses that exist only inside Tor.
+bool IsOnion(std::string_view host);
+
 }  // namespace ghost::url

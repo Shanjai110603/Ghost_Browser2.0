@@ -1,5 +1,6 @@
 #include "core/settings.h"
 
+#include "core/tor.h"
 
 namespace ghost {
 namespace {
@@ -34,6 +35,19 @@ bool ApplySetting(Settings& s, std::string_view name, std::string_view value) {
     if (name == "dns") {
         if (value != "quad9" && value != "cloudflare" && value != "system") return false;
         s.dns = value;
+        return true;
+    }
+    if (name == "torBridge") {
+        for (const std::string_view kind : {"none", "snowflake", "obfs4", "meek", "custom"}) {
+            if (value != kind) continue;
+            s.tor_bridge = value;
+            return true;
+        }
+        return false;
+    }
+    if (name == "torBridgeLines") {
+        if (!ParseBridges(value)) return false;
+        s.tor_bridge_lines = value;
         return true;
     }
     if (name == "search") {

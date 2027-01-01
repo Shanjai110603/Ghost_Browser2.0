@@ -28,10 +28,6 @@ constexpr std::optional<SecurityMode> ParseMode(std::string_view name) {
 // Only Normal tabs may ever leave a trace on disk (session, history, ...).
 constexpr bool ModePersists(SecurityMode mode) { return mode == SecurityMode::Normal; }
 
-// Modes that can be opened in this build. Tor is refused rather than silently
-// opened without Tor.
-constexpr bool ModeAvailable(SecurityMode mode) { return mode != SecurityMode::Tor; }
-
 using TabId = uint32_t;
 constexpr size_t kMaxTabs = 200;
 

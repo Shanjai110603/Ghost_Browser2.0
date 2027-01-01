@@ -12,6 +12,7 @@
 #include "core/dns.h"
 #include "core/filter.h"
 #include "core/session.h"
+#include "core/tor.h"
 #include "core/url.h"
 
 // Reads CSS the way a browser does: every line has to be exactly one rule with
@@ -43,6 +44,8 @@ int main(int argc, char** argv) {
                                  "<DL><p><DT><H3>Work</H3><DL><p><DT><A HREF=\"https://a.test/?x=1&amp;y=2\">A &#x41; &lt;</A></DL><p></DL>",
                                  R"({"cmd":"clearData","hours":1,"history":true,"downloads":false,"siteData":true,"cache":false})",
                                  "@@||ads.a.test^*/x|$script,third-party,domain=b.test|~c.b.test", "a.test,~b.a.test##.ad[href*=\"x\"]:not(.y)",
+                                 "Bridge obfs4 1.2.3.4:443 0123456789012345678901234567890123456789 cert=ab+/c iat-mode=0\n5.6.7.8:9",
+                                 "650 STATUS_CLIENT WARN BOOTSTRAP PROGRESS=14 TAG=x SUMMARY=\"a \\\"b\" WARNING=\"c\"", "250-net/listeners/socks=\"127.0.0.1:9150\"",
                                  R"({"visibleSecurityState":{"securityState":"secure"}})"};
     for (int i = 0; i < rounds; ++i) {
         std::string s = seeds[rng() % std::size(seeds)];
@@ -70,6 +73,14 @@ int main(int argc, char** argv) {
         for (const auto& tab : ghost::ParseSession(s).tabs)
             if (!ghost::url::IsWebUrl(tab.url)) return 1;
         (void)ghost::IsRiskyFile(s);
+        (void)ghost::ParseTorBootstrap(s);
+        (void)ghost::ParseTorListener(s);
+        if (const auto bridges = ghost::ParseBridges(s)) {
+            // Each bridge must stay one plain line of Tor's configuration.
+            const auto plain = ghost::TorConfig({"1.2.3.4:5"}, 1), config = ghost::TorConfig(*bridges, 1);
+            if (!bridges->empty() && std::count(config.begin(), config.end(), '\n') != std::count(plain.begin(), plain.end(), '\n') + static_cast<std::ptrdiff_t>(bridges->size()) - 1) return 1;
+            if (config.find('#') != config.npos) return 1;
+        }
         ghost::FilterEngine engine{ghost::SuffixList("\"test\"")};
         engine.AddList(s);
         for (const auto* target : {"https://ads.a.test/y/x", "https://user:pw@example.com:443/a?b#c"})

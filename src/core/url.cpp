@@ -238,10 +238,16 @@ ResolvedInput ResolveInput(std::string_view raw, std::string_view search_templat
                            authority.find('@') == std::string_view::npos && (!a.has_port || IsValidPort(a.port));
     if (plausible) {
         const bool local = IsLocalName(a.host) || IsIPv4(a.host) || IsIPv6Literal(a.host);
-        if (local) return {InputKind::Navigate, "http://" + EscapeSpaces(input)};
+        // Onion services are encrypted by Tor itself and rarely have a certificate.
+        if (local || IsOnion(a.host)) return {InputKind::Navigate, "http://" + EscapeSpaces(input)};
         if (LooksLikeDomain(a.host)) return {InputKind::Navigate, "https://" + EscapeSpaces(input)};
     }
     return Search(input, search_template);
+}
+
+bool IsOnion(std::string_view host) {
+    if (host.ends_with('.')) host.remove_suffix(1);
+    return host.size() > 6 && ToLower(host).ends_with(".onion");
 }
 
 }  // namespace ghost::url

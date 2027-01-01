@@ -13,7 +13,7 @@ namespace {
 // SDK's own default would refuse every runtime older than the SDK.
 class EnvironmentOptions final : public ICoreWebView2EnvironmentOptions {
 public:
-    explicit EnvironmentOptions(std::wstring arguments) : arguments_(std::move(arguments)) {}
+    EnvironmentOptions(std::wstring arguments, std::wstring language) : arguments_(std::move(arguments)), language_(std::move(language)) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
@@ -30,7 +30,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR* v) override { return Copy(arguments_.c_str(), v); }
     HRESULT STDMETHODCALLTYPE put_AdditionalBrowserArguments(LPCWSTR) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE get_Language(LPWSTR* v) override { return Copy(L"", v); }
+    HRESULT STDMETHODCALLTYPE get_Language(LPWSTR* v) override { return Copy(language_.c_str(), v); }
     HRESULT STDMETHODCALLTYPE put_Language(LPCWSTR) override { return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE get_TargetCompatibleBrowserVersion(LPWSTR* v) override { return Copy(kMinimumRuntime, v); }
     HRESULT STDMETHODCALLTYPE put_TargetCompatibleBrowserVersion(LPCWSTR) override { return E_NOTIMPL; }
@@ -51,7 +51,7 @@ private:
         std::memcpy(*out, text, bytes);
         return S_OK;
     }
-    const std::wstring arguments_;
+    const std::wstring arguments_, language_;
     std::atomic<ULONG> refs_{1};
 };
 
@@ -73,7 +73,7 @@ void WebEnvironment::Use(Ready ready) {
     std::error_code ec;
     std::filesystem::create_directories(folder_, ec);
     ComPtr<ICoreWebView2EnvironmentOptions> options;
-    *options.put() = new EnvironmentOptions(arguments_);
+    *options.put() = new EnvironmentOptions(arguments_, language_);
     const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
         nullptr, folder_.c_str(), options.get(),
         GHOST_CALLBACK(ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler,

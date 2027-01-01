@@ -6,7 +6,7 @@ const { chromium } = require('playwright');
 
 const tab = (id, over = {}) => ({ id, mode: 'normal', page: 'web', url: `https://site${id}.test/`, host: `site${id}.test`, title: `Site ${id}`,
   favicon: '', security: 'secure', loading: false, canGoBack: false, canGoForward: false, audible: false, muted: false, zoom: 100, blocked: 0, ...over });
-const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permission: null, protection: { site: 'site1.test', on: true }, find: { matches: 0, active: 0 }, bookmarked: false, downloads: { active: 0, percent: -1 }, ...over });
+const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permission: null, protection: { site: 'site1.test', on: true }, find: { matches: 0, active: 0 }, tor: { state: 'off', progress: 0, summary: '', problem: '' }, bookmarked: false, downloads: { active: 0, percent: -1 }, ...over });
 
 (async () => {
   const browser = await chromium.launch();
@@ -181,7 +181,7 @@ const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permi
 
   // Settings
   const settings = { type: 'settings', version: 'Ghost Browser 2.0', engines: [{ id: 'duckduckgo', name: 'DuckDuckGo' }, { id: 'brave', name: 'Brave Search' }],
-    values: { search: 'brave', restoreTabs: true, saveHistory: false, askDownload: false, historyDays: '30', blockAds: true, fingerprint: true, dns: 'quad9' },
+    values: { search: 'brave', restoreTabs: true, saveHistory: false, askDownload: false, historyDays: '30', blockAds: true, fingerprint: true, dns: 'quad9', torBridge: 'none', torBridgeLines: '' },
     privacy: { listsUpdated: 0, rules: 137602, updating: false, dns: 'encrypted' } };
   await push(page, built('settings'));
   await push(page, settings);
@@ -199,6 +199,34 @@ const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permi
   await push(page, { type: 'notice', text: 'Done' });
   assert.equal(await page.isEnabled('#clear-run'), true);
 
+  await page.selectOption('[data-setting=torBridge]', 'custom');
+  assert.deepEqual(await take(page, 'setSetting'), [{ cmd: 'setSetting', name: 'torBridge', text: 'custom' }]);
+  assert.equal(await page.isVisible('#bridge-lines'), false);
+  await push(page, { ...settings, values: { ...settings.values, torBridge: 'custom' } });
+  await page.fill('#bridge-lines', ' 192.0.2.1:443\n');
+  await page.click('#bridge-form button');
+  assert.deepEqual(await take(page, 'setSetting'), [{ cmd: 'setSetting', name: 'torBridgeLines', text: '192.0.2.1:443' }]);
+
+  // Tor tabs: progress, failure, ready
+  const tor = (over, page = 'newtab') => state([tab(1, { mode: 'tor', page, url: page === 'tor' ? 'https://a.test/' : '', title: '' })], 1, { tor: { state: 'starting', progress: 0, summary: '', problem: '', ...over } });
+  await push(page, tor({ progress: 45, summary: 'Asking for relay <b>descriptors</b>' }));
+  assert.equal(await page.isVisible('#newtab'), false);
+  assert.equal(await page.innerText('#tor-text'), 'Asking for relay <b>descriptors</b>');
+  assert.equal(await page.inputValue('#address'), '');
+  await push(page, tor({ progress: 45 }, 'tor'));
+  assert.equal(await page.inputValue('#address'), 'https://a.test/');
+  assert.equal(await page.isVisible('#tor-retry'), false);
+  await push(page, tor({ state: 'failed', problem: 'Tor stopped unexpectedly.' }, 'tor'));
+  assert.equal(await page.innerText('#tor-text'), 'Tor stopped unexpectedly.');
+  await page.click('#tor-retry');
+  assert.equal((await take(page, 'restartTor')).length, 1);
+  await push(page, tor({ state: 'ready', progress: 100 }));
+  assert.match(await page.innerText('#newtab'), /^Tor tab[^]*not Tor Browser/);
+  assert.equal(await page.innerText('#mode'), 'Tor');
+  await page.evaluate(() => { window.sent = []; });
+  await page.click('#new-tab');
+  assert.deepEqual(await take(page, 'newTab'), [{ cmd: 'newTab', mode: 'tor' }], 'the + button stays in Tor');
+
   // Many tabs must not overflow the window
   await push(page, state(Array.from({ length: 20 }, (_, i) => tab(i + 1)), 3));
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.getElementById('new-tab').getBoundingClientRect().right <= innerWidth));
@@ -212,6 +240,10 @@ const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permi
       await push(p, state([tab(1, { title: 'Example Domain', security: 'notSecure', loading: true, zoom: 125, canGoBack: true, blocked: 12 }), ...demo.slice(1)], 1, { permission: { request: 1, origin: 'https://meet.test', kind: 'camera' } }));
       await p.evaluate(() => window.receive({ type: 'openFind' }));
       await p.locator('#chrome').screenshot({ path: path.join(shots, `toolbar-${scheme}.png`) });
+      await push(p, tor({ progress: 45, summary: 'Asking for relay descriptors' }));
+      await p.screenshot({ path: path.join(shots, `tor-${scheme}.png`) });
+      await push(p, tor({ state: 'ready' }));
+      await p.screenshot({ path: path.join(shots, `tor-ready-${scheme}.png`) });
       const show = async (name, message, over) => {
         await push(p, built(name, over));
         await push(p, message);
@@ -222,7 +254,8 @@ const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permi
       await show('bookmarks', { type: 'bookmarks', items: marks });
       await show('history', { type: 'history', query: '', offset: 0, more: true, items: marks.map((m, i) => ({ ...m, title: `${m.title} front page`, time: now - i * 30000 })) });
       await show('downloads', { type: 'downloads', items: [dl(3), dl(2, { state: 'done' }), dl(1, { state: 'failed', mode: 'isolated' })] }, { downloads: { active: 1, percent: 50 } });
-      await show('settings', settings);
+      await show('settings', { ...settings, values: { ...settings.values, torBridge: 'custom', torBridgeLines: '' } });
+      await p.locator('#tor-section').screenshot({ path: path.join(shots, `bridges-${scheme}.png`) });
       await p.fill('#address', 'ma');
       await push(p, { type: 'suggestions', text: 'ma', items: [{ ...marks[1], bookmarked: true }, { ...marks[3], title: 'Maps and directions for everywhere', bookmarked: false }] });
       await p.screenshot({ path: path.join(shots, `suggest-${scheme}.png`) });

@@ -4,6 +4,7 @@
 #include <string_view>
 
 #include "core/tab_model.h"
+#include "core/tor.h"
 
 namespace ghost {
 
@@ -24,6 +25,7 @@ enum class Command {
     LoadDownloads, DownloadAction, ClearDownloads,
     LoadSettings, SetSetting,
     SetProtection, UpdateLists,
+    RestartTor, NewIdentity,
 };
 
 // What ClearData removes. Combined as bits.
@@ -70,6 +72,7 @@ struct UiState {
     int find_active = 0;
     std::string protection_site{};  // empty when the active tab shows no website
     bool protection_on = true;
+    TorStatus tor{};
     bool bookmarked = false;  // the active tab's address
     int downloads_active = 0;
     int downloads_percent = -1;  // -1 when unknown

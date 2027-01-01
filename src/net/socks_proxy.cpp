@@ -30,7 +30,7 @@ struct Buffer {
 };
 
 struct Connection {
-    enum class Stage { Greeting, Request, Resolving, Connecting, Relay } stage = Stage::Greeting;
+    enum class Stage { Greeting, Request, Resolving, Connecting, Login, Relay } stage = Stage::Greeting;
     Socket client = kNoSocket, server = kNoSocket;
     std::vector<Socket> attempts;
     std::vector<dns::Address> addresses;
@@ -38,6 +38,8 @@ struct Connection {
     uint16_t port = 0;
     Clock::time_point started = Clock::now(), next_attempt{};
     std::string input;
+    std::string login, request;  // for the next proxy
+    int login_step = 0;
     Buffer up, down;
     bool dead = false;
 
@@ -74,15 +76,17 @@ void NoDelay(Socket s) {
 }  // namespace
 
 struct SocksProxy::Loop : std::enable_shared_from_this<Loop> {
-    Resolve resolve;
+    Resolve resolve;  // empty when everything goes to another proxy
     Socket listener = kNoSocket;
     Socket waker = kNoSocket;  // a UDP socket connected to itself
     std::map<uint64_t, std::unique_ptr<Connection>> connections;
     uint64_t next_id = 1;
 
-    std::mutex mutex;  // guards the two members below
+    std::mutex mutex;  // guards the members below
     std::vector<std::pair<uint64_t, std::vector<dns::Address>>> resolved;
     bool stop = false;
+    bool drop = false;  // end every connection
+    std::optional<Route> route;
 
     ~Loop() {
         if (listener != kNoSocket) CloseSocket(listener);
@@ -135,10 +139,32 @@ struct SocksProxy::Loop : std::enable_shared_from_this<Loop> {
         c.attempts.erase(c.attempts.begin() + static_cast<std::ptrdiff_t>(index));
         for (const Socket s : c.attempts) CloseSocket(s);
         c.attempts.clear();
+        if (!resolve) {
+            c.stage = Connection::Stage::Login;
+            if (send(c.server, "\5\1\2", 3, kSendFlags) != 3) c.dead = true;
+            return;
+        }
         c.stage = Connection::Stage::Relay;
         Answer(c, kOk);
         // Bytes the client sent early belong to the website.
         c.up.data = std::exchange(c.input, {});
+        if (!WriteSome(c.server, c.up)) c.dead = true;
+    }
+
+    // Logs in to the next proxy, then sends it the client's own request. Its
+    // answer to that goes straight back to the client.
+    void Login(Connection& c) {
+        char reply[2];
+        const auto n = recv(c.server, reply, 2, 0);
+        if (n < 0 && WouldBlock()) return;
+        const bool first = c.login_step++ == 0;
+        if (n != 2 || reply[0] != (first ? 5 : 1) || reply[1] != (first ? 2 : 0)) return Answer(c, kFailed);
+        if (first) {
+            if (send(c.server, c.login.data(), static_cast<IoSize>(c.login.size()), kSendFlags) != static_cast<std::ptrdiff_t>(c.login.size())) c.dead = true;
+            return;
+        }
+        c.stage = Connection::Stage::Relay;
+        c.up.data = std::exchange(c.request, {}) + std::exchange(c.input, {});
         if (!WriteSome(c.server, c.up)) c.dead = true;
     }
 
@@ -162,8 +188,21 @@ struct SocksProxy::Loop : std::enable_shared_from_this<Loop> {
         const auto address = in.substr(4, length);
         c.port = static_cast<uint16_t>(byte(4 + length) << 8 | byte(5 + length));
         const bool connect_command = byte(1) == 1, is_name = byte(3) == 3, v6 = byte(3) == 4;
+        auto request = in.substr(0, 4 + length + 2);
         in.erase(0, 4 + length + 2);
         if (!connect_command) return Answer(c, kNotSupported);
+        if (!resolve) {
+            std::lock_guard lock(mutex);
+            if (!route) return Answer(c, kFailed);
+            c.request = std::move(request);
+            c.login = std::string("\1") + static_cast<char>(route->user.size()) + route->user + static_cast<char>(route->password.size()) + route->password;
+            c.port = route->port;
+            dns::Address local;
+            local.bytes = {127, 0, 0, 1};
+            c.addresses = {local};
+            c.stage = Connection::Stage::Connecting;
+            return TryNext(c);
+        }
         if (!is_name) {
             dns::Address a;
             a.v6 = v6;
@@ -200,6 +239,7 @@ struct SocksProxy::Loop : std::enable_shared_from_this<Loop> {
                 using S = Connection::Stage;
                 if (c->stage != S::Relay) busy = true;
                 if (c->stage == S::Greeting || c->stage == S::Request) add(id, c->client, POLLIN);
+                else if (c->stage == S::Login) add(id, c->server, POLLIN);
                 else if (c->stage == S::Connecting) for (const Socket s : c->attempts) add(id, s, POLLOUT);
                 else if (c->stage == S::Relay) {
                     const auto events = [](const Buffer& in, const Buffer& out) {
@@ -222,6 +262,7 @@ struct SocksProxy::Loop : std::enable_shared_from_this<Loop> {
                 std::lock_guard lock(mutex);
                 if (stop) return;
                 answers.swap(resolved);
+                if (std::exchange(drop, false)) connections.clear();
             }
             for (auto& [id, found] : answers) {
                 const auto it = connections.find(id);
@@ -278,6 +319,7 @@ struct SocksProxy::Loop : std::enable_shared_from_this<Loop> {
             c.attempts.erase(it);
             return TryNext(c);
         }
+        if (c.stage == S::Login) return Login(c);
         if (c.stage != S::Relay) return;
         const bool client = s == c.client;
         auto& in = client ? c.up : c.down;
@@ -291,6 +333,18 @@ struct SocksProxy::Loop : std::enable_shared_from_this<Loop> {
 };
 
 SocksProxy::SocksProxy(Resolve resolve) : resolve_(std::move(resolve)) {}
+SocksProxy::SocksProxy() = default;
+
+void SocksProxy::SetRoute(std::optional<Route> route) {
+    if (!loop_) return;
+    if (route && (route->user.empty() || route->user.size() > 255 || route->password.empty() || route->password.size() > 255)) route.reset();
+    {
+        std::lock_guard lock(loop_->mutex);
+        loop_->route = std::move(route);
+        loop_->drop = true;
+    }
+    loop_->Wake();
+}
 
 bool SocksProxy::Start() {
     if (!StartSockets()) return false;

@@ -242,3 +242,105 @@ TEST_CASE("proxy: names, large transfers, half-close, failures") {
     CHECK(talk(std::string("\5\1\2", 3), 10) == "\5\xFF");                                      // wants a password
     CHECK(talk(std::string("\5\1\0\5\2\0\1\1\1\1\1\0\x50", 13), 12).substr(2, 2) == "\5\7");    // BIND command
 }
+
+TEST_CASE("resolver never asks anyone about .onion addresses") {
+    std::atomic<int> asked{0};
+    Resolver r([&](const std::string&) -> std::optional<std::string> { ++asked; return std::nullopt; }, [&](const std::string&) { ++asked; return std::vector<dns::Address>{}; }, [] {});
+    CHECK(Wait(r, "abc.ONION").empty());
+    r.UseSystem(true);
+    CHECK(Wait(r, "www.abc.onion.").empty());
+    CHECK(asked == 0);
+}
+
+namespace {
+// Stands in for Tor: asks for a login, then answers as the website itself with
+// the login, host and port it was given.
+struct FakeTor {
+    Socket listener = kNoSocket;
+    uint16_t port = 0;
+    std::vector<std::thread> threads;
+    std::thread accepter;
+    std::atomic<bool> stopping{false};
+    FakeTor() {
+        StartSockets();
+        listener = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t size = sizeof(a);
+        REQUIRE(bind(listener, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0);
+        listen(listener, 16);
+        getsockname(listener, reinterpret_cast<sockaddr*>(&a), &size);
+        port = ntohs(a.sin_port);
+        accepter = std::thread([this] {
+            while (true) {
+                const Socket s = accept(listener, nullptr, nullptr);
+                if (stopping) { CloseSocket(s); return; }
+                threads.emplace_back([s] {
+                    if (Receive(s, 3) == "\5\1\2") {
+                        Send(s, "\5\2");
+                        const auto take = [s] { return Receive(s, static_cast<unsigned char>(Receive(s, 1)[0])); };
+                        (void)Receive(s, 1);
+                        const auto user = take(), password = take();
+                        Send(s, std::string("\1\0", 2));
+                        (void)Receive(s, 4);
+                        const auto host = take();
+                        (void)Receive(s, 2);
+                        Send(s, std::string("\5\0\0\1\0\0\0\0\0\0", 10) + user + ":" + password + "@" + host);
+                        (void)Receive(s, 1);  // until the other side closes
+                    }
+                    CloseSocket(s);
+                });
+            }
+        });
+    }
+    ~FakeTor() {
+        stopping = true;
+        CloseSocket(Dial(port));
+        accepter.join();
+        for (auto& t : threads) t.join();
+        CloseSocket(listener);
+    }
+};
+}  // namespace
+
+TEST_CASE("proxy to Tor: own login, no direct connections, closed without a route") {
+    FakeTor tor;
+    EchoServer direct;
+    SocksProxy proxy;
+    REQUIRE(proxy.Start());
+    const auto ask = [&](const std::string& host, size_t want) {
+        const Socket s = Dial(proxy.port());
+        Send(s, std::string("\5\1\0", 3) + ConnectTo(host, direct.port));
+        const auto got = Receive(s, 2 + 10 + want);
+        return std::pair(s, got.size() > 2 ? got.substr(2) : std::string());
+    };
+    const auto refused = [&] {
+        const auto [s, reply] = ask("site.test", 0);
+        CloseSocket(s);
+        return reply.size() == 10 && reply[1] != 0;
+    };
+    CHECK(refused());  // Tor has not started yet
+
+    proxy.SetRoute(SocksProxy::Route{tor.port, "tab1", "secret"});
+    const std::string want = "tab1:secret@site.test";
+    const auto [first, reply] = ask("site.test", want.size());
+    REQUIRE(reply.size() == 10 + want.size());
+    CHECK(reply.substr(10) == want);
+
+    // A new identity ends what is open and uses the new login from then on.
+    proxy.SetRoute(SocksProxy::Route{tor.port, "tab1", "second"});
+    CHECK(Receive(first, 1).empty());
+    CloseSocket(first);
+    const auto [second, again] = ask("site.test", want.size());
+    CHECK(again.substr(10) == "tab1:second@site.test");
+
+    proxy.SetRoute(std::nullopt);  // Tor stopped
+    CHECK(Receive(second, 1).empty());
+    CloseSocket(second);
+    CHECK(refused());
+    proxy.SetRoute(SocksProxy::Route{direct.port, "a", "b"});  // not Tor at all
+    CHECK(refused());
+    proxy.SetRoute(SocksProxy::Route{1, "a", "b"});  // nobody there
+    CHECK(refused());
+}

@@ -152,7 +152,7 @@ TEST_CASE("toolbar messages are validated") {
     CHECK(ParseUiMessage(R"({"cmd":"newTab","mode":"isolated"})")->mode == SecurityMode::Isolated);
     CHECK(ParseUiMessage(R"({"cmd":"navigate","text":"a"})")->text == "a");
     CHECK(ParseUiMessage(R"({"cmd":"moveTab","tab":3,"index":2})")->index == 2);
-    for (const char* bad : {"", "null", "[]", R"({"cmd":1})", R"({"cmd":"quit"})", R"({"cmd":"newTab"})", R"({"cmd":"newTab","mode":"tor"})",
+    for (const char* bad : {"", "null", "[]", R"({"cmd":1})", R"({"cmd":"quit"})", R"({"cmd":"newTab"})", R"({"cmd":"newTab","mode":"onion"})",
                             R"({"cmd":"closeTab"})", R"({"cmd":"closeTab","tab":-1})", R"({"cmd":"closeTab","tab":0})",
                             R"({"cmd":"closeTab","tab":1.5})", R"({"cmd":"closeTab","tab":18446744073709551615})",
                             R"({"cmd":"closeTab","tab":"1"})", R"({"cmd":"layout","height":99999})", R"({"cmd":"navigate","text":{}})",

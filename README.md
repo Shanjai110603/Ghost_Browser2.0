@@ -19,23 +19,26 @@ A privacy-focused web browser for Windows, built on Microsoft's WebView2 (Chromi
 - WebRTC never shows websites your PC's local network addresses
 - Settings, and clearing of history, cookies and cache
 - Connection label taken from Chromium's own verdict
-- Three kinds of tab:
+- Tor tabs with a separate route for every tab, optional bridges, `.onion` addresses, and "New Tor identity" to start over
+- Four kinds of tab:
 
 | Mode | What it does |
 |---|---|
 | Normal | Keeps cookies and cache. Open tabs come back next time. |
 | Stealth | Uses an InPrivate profile, shared by all Stealth tabs. |
 | Isolated | Its own browser process and its own folder, which is deleted when the tab closes, or at the next start if Windows still holds it. |
+| Tor | Like Isolated, and reaches the internet only through Tor. Nothing loads until Tor is ready, and the tab stops if Tor stops. |
 
-Stealth and Isolated tabs are never written to history, bookmarks, the saved download list or the saved session. Files you download from them stay on your PC.
+**A Tor tab hides your IP address, but it is not Tor Browser.** Websites can still recognise your browser by its fingerprint. If being identified would put you in danger, use [Tor Browser](https://www.torproject.org).
 
-None of these modes hides your IP address. Fingerprinting gets harder, but websites can still recognise many devices.
+Stealth, Isolated and Tor tabs are never written to history, bookmarks, the saved download list or the saved session. Files you download from them stay on your PC.
+
+The other three modes don't hide your IP address. Fingerprinting gets harder, but websites can still recognise many devices.
 
 ## Planned, not built yet
-1. Tor tabs
-2. Password vault
-3. AI sidebar
-4. Installer and signed releases. The files in `installers/` and the Python files in `scripts/` belong to the old prototype and don't work with this version.
+1. Password vault
+2. AI sidebar
+3. Installer and signed releases. The files in `installers/` and the Python files in `scripts/` belong to the old prototype and don't work with this version.
 
 ## Build
 You need Windows 10 21H2 or newer and Visual Studio 2022 or newer with the **Desktop development with C++** workload. Libraries are downloaded and checked against fixed SHA-256 hashes.
@@ -44,19 +47,20 @@ You need Windows 10 21H2 or newer and Visual Studio 2022 or newer with the **Des
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -SelfTest
 ```
 
-The browser is at `build\bin\Release\ghost_browser.exe`. The self test opens a window by itself, visits `example.com` and `iana.org` using a temporary profile, downloads the filter lists once, and closes again. The results are in `build-report.txt`.
+The browser is at `build\bin\Release\ghost_browser.exe`. The self test opens a window by itself, visits `example.com` and `iana.org` using a temporary profile, downloads the filter lists once, connects to Tor and visits `check.torproject.org` through it, and closes again. The Tor checks fail on networks that block Tor. The results are in `build-report.txt`.
 
 ## Code
 | Folder | Contents |
 |---|---|
 | `src/core` | Browser logic without any Windows code; builds and is tested on Linux too |
-| `src/net` | Encrypted DNS and the local proxy behind it; also tested on Linux |
+| `src/net` | Encrypted DNS, the local proxy behind it, and the connection to Tor; also tested on Linux |
 | `src/app` | Window, tabs and WebView2 |
 | `ui` | Toolbar and built-in pages, and in `ui/inject` the scripts that run in web pages; compiled into the program |
 | `tests` | Core tests, fuzz test, `node tests/ui/ui.test.js` for the toolbar and `node tests/ui/fingerprint.test.js` for the page scripts (both need Playwright) |
 
 Security design and known limits: [THREAT_MODEL.md](THREAT_MODEL.md)
 
-## Included data
+## Included programs and data
+- [Tor](https://www.torproject.org) and its bridge program lyrebird, unchanged from the Tor Project's release 16.0.4 (Tor Expert Bundle), whose signature was checked. Their licences are in `tor\licenses` next to the browser.
 - [EasyList and EasyPrivacy](https://easylist.to) by the EasyList authors, under GPL-3.0 or CC BY-SA 3.0. Included unchanged, from the `@eyeo/filterlists` package (GPL-3.0).
 - [Public Suffix List](https://publicsuffix.org) by Mozilla, under MPL-2.0, from the `psl` package (MIT).

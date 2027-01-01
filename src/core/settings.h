@@ -18,6 +18,8 @@ struct Settings {
     bool block_ads = true;
     bool fingerprint = true;     // make device readings differ per site
     std::string dns = "quad9";   // or "cloudflare", or "system" for normal DNS
+    std::string tor_bridge = "none";  // or "snowflake", "obfs4", "meek", "custom"
+    std::string tor_bridge_lines;     // for "custom"
     int history_days = 90;  // 0 keeps history until it is deleted by hand
 
     std::string_view SearchUrl() const;

@@ -33,7 +33,7 @@ bool IsUiUrl(const std::wstring& url) { return url.starts_with(kUiOrigin); }
 enum MenuItem : UINT {
     kMenuNewTab = 1, kMenuStealth, kMenuIsolated, kMenuReopen, kMenuFind, kMenuPrint, kMenuZoomIn, kMenuZoomOut,
     kMenuFullScreen, kMenuDevTools, kMenuQuit, kMenuReload, kMenuDuplicate, kMenuMute, kMenuClose, kMenuCloseOthers,
-    kMenuHistory, kMenuBookmarks, kMenuDownloads, kMenuSettings,
+    kMenuHistory, kMenuBookmarks, kMenuDownloads, kMenuSettings, kMenuTor, kMenuIdentity, kMenuCircuit,
 };
 
 UINT Popup(HWND hwnd, HMENU menu, POINT at, UINT align) {
@@ -50,15 +50,14 @@ BrowserWindow::BrowserWindow(HINSTANCE instance) : instance_(instance), janitor_
     if (store_->was_damaged()) Log("The database was damaged and has been replaced");
     if (store_->in_memory()) Log("The database could not be opened");
     store_->ExpireHistory(static_cast<int64_t>(std::time(nullptr)));
-    privacy_ = std::make_unique<Privacy>(
-        *store_,
-        [box = mailbox_](std::function<void()> task) {
-            std::lock_guard lock(box->mutex);
-            if (!box->window) return;
-            box->tasks.push_back(std::move(task));
-            PostMessageW(box->window, kTaskMessage, 0, 0);
-        },
-        [this] { AskForNormalDns(); });
+    const auto post = [box = mailbox_](std::function<void()> task) {
+        std::lock_guard lock(box->mutex);
+        if (!box->window) return;
+        box->tasks.push_back(std::move(task));
+        PostMessageW(box->window, kTaskMessage, 0, 0);
+    };
+    privacy_ = std::make_unique<Privacy>(*store_, post, [this] { AskForNormalDns(); });
+    tor_ = std::make_unique<TorService>(post, [this] { TorChanged(); });
     main_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"profile", privacy_->browser_arguments());
     ui_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"ui", L"");
     downloads_ = std::make_unique<DownloadManager>(*store_, [this] { DownloadsChanged(); }, [this](TabId id) { ReleaseDrainedTab(id); });
@@ -178,10 +177,7 @@ LRESULT BrowserWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN: {
             const KeyChord chord{static_cast<unsigned>(wp), GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_SHIFT) < 0, GetKeyState(VK_MENU) < 0};
-            if (const auto message = ShortcutFor(chord)) {
-                Execute(*message);
-                return 0;
-            }
+            if (RunShortcut(chord, false)) return 0;
             break;
         }
         case WM_COPYDATA: {
@@ -248,6 +244,7 @@ void BrowserWindow::Shutdown() {
     permissions_.clear();
     downloads_->CancelAll();
     draining_.clear();
+    tor_->Stop();
     tabs_.clear();  // closes every page; Isolated folders go to the janitor
     ui_.reset();
     if (const auto controller = std::exchange(ui_controller_, {})) controller->Close();
@@ -418,6 +415,7 @@ void BrowserWindow::Update() {
         state.protection_site = privacy_->SiteOf(site_host);
         state.protection_on = privacy_->IsProtected(tab->mode, site_host);
     }
+    state.tor = tor_->status();
     state.downloads_active = downloads_->running();
     state.downloads_percent = downloads_->percent();
     SendToToolbar(SerializeUiState(state));
@@ -489,6 +487,10 @@ void BrowserWindow::Execute(const UiMessage& m) {
         case Command::Navigate: {
             const auto target = url::ResolveInput(m.text, store_->settings().SearchUrl());
             if (!tab || (target.kind != url::InputKind::Navigate && target.kind != url::InputKind::Search)) break;
+            if (const auto* state = model_.Active(); state && state->mode != SecurityMode::Tor && url::IsOnion(url::HostOf(target.url))) {
+                Notice("This address only works in a Tor tab.");
+                break;
+            }
             tab->Navigate(target.url);
             tab->Focus();
             break;
@@ -546,6 +548,17 @@ void BrowserWindow::Execute(const UiMessage& m) {
     }
 }
 
+bool BrowserWindow::RunShortcut(const KeyChord& chord, bool later) {
+    auto message = ShortcutFor(chord);
+    if (!message) return false;
+    // Ctrl+T in a Stealth or Tor tab stays private, like the + button.
+    if (const auto* state = model_.Active(); state && message->command == Command::NewTab && message->mode == SecurityMode::Normal && (state->mode == SecurityMode::Stealth || state->mode == SecurityMode::Tor))
+        message->mode = state->mode;
+    if (later) Post([this, m = *message] { Execute(m); });
+    else Execute(*message);
+    return true;
+}
+
 void BrowserWindow::ShowMainMenu() {
     const auto* state = model_.Active();
     const UINT page = state && state->page == PageKind::Web ? MF_ENABLED : MF_GRAYED;
@@ -553,7 +566,9 @@ void BrowserWindow::ShowMainMenu() {
     AppendMenuW(menu, MF_STRING, kMenuNewTab, L"New tab\tCtrl+T");
     AppendMenuW(menu, MF_STRING, kMenuStealth, L"New Stealth tab\tCtrl+Shift+N");
     AppendMenuW(menu, MF_STRING, kMenuIsolated, L"New Isolated tab");
+    AppendMenuW(menu, MF_STRING, kMenuTor, L"New Tor tab");
     AppendMenuW(menu, MF_STRING, kMenuReopen, L"Reopen closed tab\tCtrl+Shift+T");
+    AppendMenuW(menu, MF_STRING | (tor_->ready() ? MF_ENABLED : MF_GRAYED), kMenuIdentity, L"New Tor identity\tCtrl+Shift+U");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuHistory, L"History\tCtrl+H");
     AppendMenuW(menu, MF_STRING, kMenuBookmarks, L"Bookmarks\tCtrl+Shift+O");
@@ -588,6 +603,8 @@ void BrowserWindow::ShowMainMenu() {
         case kMenuNewTab: run(Command::NewTab); break;
         case kMenuStealth: run(Command::NewTab, SecurityMode::Stealth); break;
         case kMenuIsolated: run(Command::NewTab, SecurityMode::Isolated); break;
+        case kMenuTor: run(Command::NewTab, SecurityMode::Tor); break;
+        case kMenuIdentity: run(Command::NewIdentity); break;
         case kMenuReopen: run(Command::ReopenTab); break;
         case kMenuZoomIn: run(Command::ZoomIn); break;
         case kMenuZoomOut: run(Command::ZoomOut); break;
@@ -612,6 +629,7 @@ void BrowserWindow::ShowTabMenu(TabId id) {
     AppendMenuW(menu, MF_STRING | page, kMenuReload, L"Reload");
     AppendMenuW(menu, MF_STRING | page, kMenuDuplicate, L"Duplicate");
     AppendMenuW(menu, MF_STRING | page, kMenuMute, state->muted ? L"Unmute" : L"Mute");
+    if (state->mode == SecurityMode::Tor) AppendMenuW(menu, MF_STRING | (tor_->ready() ? page : MF_GRAYED), kMenuCircuit, L"New route through Tor");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuClose, L"Close");
     AppendMenuW(menu, MF_STRING | (model_.size() > 1 ? MF_ENABLED : MF_GRAYED), kMenuCloseOthers, L"Close other tabs");
@@ -628,6 +646,11 @@ void BrowserWindow::ShowTabMenu(TabId id) {
         case kMenuReload: tab->Reload(false); break;
         case kMenuDuplicate: OpenTab(state->mode, std::string(state->url), true, id); break;
         case kMenuMute: tab->ToggleMute(); break;
+        case kMenuCircuit:
+            if (const auto it = circuits_.find(tab->environment().get()); it != circuits_.end())
+                if (const auto circuit = it->second.lock()) tor_->RenewCircuit(*circuit);
+            tab->Reload(false);
+            break;
         case kMenuClose: CloseTab(id); break;
         case kMenuCloseOthers: {
             std::vector<TabId> others;
@@ -648,14 +671,23 @@ Tab* BrowserWindow::FindTab(TabId id) {
 }
 
 std::shared_ptr<WebEnvironment> BrowserWindow::EnvironmentFor(SecurityMode mode) {
+    if (mode == SecurityMode::Tor) {
+        // The circuit lives as long as the browser process that uses it.
+        auto circuit = tor_->NewCircuit();
+        auto environment = std::make_shared<WebEnvironment>(janitor_->NewFolder(), circuit->BrowserArguments(),
+                                                            [janitor = janitor_, circuit](const std::filesystem::path& folder) { janitor->DeleteLater(folder); }, L"en-US");
+        std::erase_if(circuits_, [](const auto& c) { return c.second.expired(); });
+        circuits_[environment.get()] = circuit;
+        return environment;
+    }
     if (mode != SecurityMode::Isolated) return main_environment_;
     return std::make_shared<WebEnvironment>(janitor_->NewFolder(), privacy_->browser_arguments(), [janitor = janitor_](const std::filesystem::path& folder) { janitor->DeleteLater(folder); });
 }
 
 TabId BrowserWindow::OpenTab(SecurityMode mode, const std::string& target, bool activate, std::optional<TabId> after) {
-    if (!ModeAvailable(mode)) return 0;
     const TabId id = model_.Add(mode, after);
     if (!id) return 0;
+    if (mode == SecurityMode::Tor) StartTor();
     auto& tab = tabs_[id] = std::make_unique<Tab>(id, mode, EnvironmentFor(mode), static_cast<TabHost&>(*this));
     if (!target.empty()) tab->Navigate(target);
     if (activate) {
@@ -761,6 +793,58 @@ void BrowserWindow::Zoom(int direction) {
     tab->SetZoom(next);
 }
 
+// ── Tor ──────────────────────────────────────────────────────
+
+void BrowserWindow::StartTor() { tor_->Start(store_->settings()); }
+
+void BrowserWindow::TorChanged() {
+    // Can be called while a tab is being opened, so the work waits its turn.
+    Post([this] {
+        if (tor_->ready()) {
+            for (const auto& t : std::vector<TabState>(model_.tabs()))
+                if (auto* tab = FindTab(t.id); tab && t.page == PageKind::Tor) tab->Navigate(t.url);
+        } else if (tor_->status().state == TorStatus::State::Failed) {
+            DropTorPages();
+        }
+        ScheduleUpdate();
+    });
+}
+
+// Tor is gone. Its tabs can't reach anything, and now they stop running too.
+void BrowserWindow::DropTorPages() {
+    for (const auto& t : std::vector<TabState>(model_.tabs())) {
+        auto* tab = FindTab(t.id);
+        if (t.mode != SecurityMode::Tor || !tab || t.page == PageKind::NewTab) continue;
+        if (t.id == model_.active_id() && page_full_screen_) TabFullScreen(t.id, false);
+        DropPermissions(t.id);
+        downloads_->Abandon(t.id);
+        tab->Reset();
+        auto* state = model_.Find(t.id);
+        state->page = url::IsWebUrl(state->url) ? PageKind::Tor : PageKind::NewTab;
+        state->loading = state->audible = state->can_go_back = state->can_go_forward = false;
+        state->security = Security::Unknown;
+    }
+    for (auto it = draining_.begin(); it != draining_.end();) {
+        if (!it->second->is_tor()) { ++it; continue; }
+        downloads_->Abandon(it->first);
+        it = draining_.erase(it);
+    }
+}
+
+void BrowserWindow::NewTorIdentity(bool ask) {
+    const auto is_tor = [](const TabState& t) { return t.mode == SecurityMode::Tor; };
+    if (!tor_->ready() || (ask && MessageBoxW(hwnd_, L"This closes all Tor tabs, stops their downloads and starts again with new routes through Tor.\n\nContinue?", L"New Tor identity", MB_YESNO | MB_ICONQUESTION) != IDYES)) return;
+    // The question ran messages, so look again.
+    if (closing_ || !tor_->ready()) return;
+    DropTorPages();
+    tor_->NewIdentity();
+    std::vector<TabId> old;
+    for (const auto& t : model_.tabs())
+        if (is_tor(t)) old.push_back(t.id);
+    OpenTab(SecurityMode::Tor, "", true);
+    for (const TabId id : old) CloseTab(id);
+}
+
 // ── Events from tabs ─────────────────────────────────────────
 
 void BrowserWindow::TabChanged(TabId) { ScheduleUpdate(); }
@@ -829,7 +913,7 @@ void BrowserWindow::TabBrowserProcessGone(TabId id) {
         if (!tab || !state) return;
         const auto dead = tab->environment();
         tab->Reset();
-        if (state->mode == SecurityMode::Isolated) {
+        if (state->mode == SecurityMode::Isolated || state->mode == SecurityMode::Tor) {
             tab->set_environment(EnvironmentFor(state->mode));
             return;
         }
@@ -851,10 +935,7 @@ bool BrowserWindow::HandleKey(ICoreWebView2AcceleratorKeyPressedEventArgs* args)
     args->get_VirtualKey(&key);
     if (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN) return false;
     const KeyChord chord{key, GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_SHIFT) < 0, GetKeyState(VK_MENU) < 0};
-    const auto message = ShortcutFor(chord);
-    if (!message) return false;
-    Post([this, m = *message] { Execute(m); });
-    return true;
+    return RunShortcut(chord, true);
 }
 
 }  // namespace ghost::app

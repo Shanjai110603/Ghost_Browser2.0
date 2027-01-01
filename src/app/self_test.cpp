@@ -13,7 +13,7 @@ SelfTest* SelfTest::current_ = nullptr;
 
 namespace {
 constexpr char kSite[] = "https://example.com/";
-constexpr DWORD kWatchdogMs = 5 * 60 * 1000;
+constexpr DWORD kWatchdogMs = 10 * 60 * 1000;
 }  // namespace
 
 SelfTest::SelfTest(BrowserWindow& window, fs::path report) : window_(window), report_(std::move(report)) { AddSteps(); }
@@ -206,7 +206,34 @@ void SelfTest::AddSteps() {
             if (second_ && loaded(second_)) Script(second_, kShowCookie);
             return second_ && title_is(second_, "cookie=");
         }, 30000},
-        {"Tor tab is refused", [=, this] { count_ = window_.model_.size(); open(SecurityMode::Tor, kSite); }, [this] { return window_.model_.size() == count_; }, 500, true},
+        {"Tor tab waits until Tor is ready", [=, this] { second_ = open(SecurityMode::Tor, "https://check.torproject.org/api/ip"); }, [this] {
+            auto* s = state(second_);
+            auto* tab = window_.FindTab(second_);
+            return s && tab && (window_.tor_->ready() || (s->page == PageKind::Tor && !tab->ready()));
+        }, 1000, true},
+        {"Tor connects", [] {}, [this] { return window_.tor_->ready(); }, 120000},
+        {"website sees a Tor address", [this] { count_ = 0; }, [this] {
+            auto* s = state(second_);
+            if (s && s->page == PageKind::Web && !s->loading) Script(second_, L"document.title = document.body.innerText.includes('\"IsTor\":true') + ' ' + Intl.DateTimeFormat().resolvedOptions().timeZone + ' ' + navigator.language");
+            return s && s->title == "true UTC en-US";
+        }, 90000},
+        {"Tor tab gives no WebRTC address", [this] {
+            Script(second_, L"(async () => { const c = new RTCPeerConnection({iceServers: [{urls: 'stun:stun.l.google.com:19302'}]}), found = []; c.createDataChannel('x'); c.onicecandidate = e => { if (e.candidate && e.candidate.candidate) found.push(e.candidate.candidate); }; await c.setLocalDescription(); setTimeout(() => { document.title = 'rtc ' + found.length; }, 4000); })()");
+        }, [=, this] { return title_is(second_, "rtc 0"); }},
+        {"new identity replaces the Tor tabs", [this] { isolated_folder_ = FolderOf(second_); window_.NewTorIdentity(false); }, [this] {
+            std::error_code ec;
+            auto renamed = isolated_folder_;
+            renamed += L".delete";
+            return !state(second_) && state(Newest())->mode == SecurityMode::Tor && !fs::exists(isolated_folder_, ec) && !fs::exists(renamed, ec);
+        }, 60000},
+        {"Tor tab stops when Tor ends", [=, this] { second_ = open(SecurityMode::Tor, kSite); count_ = 0; }, [=, this] {
+            if (count_ == 0 && loaded(second_)) {
+                count_ = 1;
+                window_.tor_->KillForTest();
+            }
+            auto* s = state(second_);
+            return count_ == 1 && s && s->page == PageKind::Tor && !window_.FindTab(second_)->ready() && window_.tor_->status().state == TorStatus::State::Failed;
+        }, 60000},
         {"crashed page is shown and recovers", [this] {
             window_.ActivateTab(first_);
             if (auto* tab = window_.FindTab(first_); tab && tab->webview()) tab->webview()->CallDevToolsProtocolMethod(L"Page.crash", L"{}", nullptr);

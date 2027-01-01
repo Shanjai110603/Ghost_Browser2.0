@@ -135,7 +135,9 @@ void Resolver::Resolve(std::string host, Done done) {
     for (char& c : host)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     while (host.ends_with('.')) host.pop_back();
-    if (host.empty() || host.size() > 253) return done({});
+    // .onion addresses only exist inside Tor. Asking anyone else would only
+    // tell them about the visit.
+    if (host.empty() || host.size() > 253 || host.ends_with(".onion") || host == "onion") return done({});
     std::vector<dns::Address> cached;
     bool system = false;
     {

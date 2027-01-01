@@ -21,13 +21,15 @@ const MODES = {
   normal: ['New tab', 'Search the web or type an address.'],
   stealth: ['Stealth tab', 'Cookies, cache and history from Stealth tabs are kept in memory and dropped when the last one closes. Websites and your network can still see your visits.'],
   isolated: ['Isolated tab', 'This tab shares nothing with your other tabs. Its folder is deleted when you close it. Websites and your network can still see your visits.'],
+  tor: ['Tor tab', 'Websites see the address of a Tor server instead of yours. This is not Tor Browser: sites can still recognise your browser by its fingerprint. If being identified would put you in danger, use Tor Browser.'],
 };
+const MODE_LABELS = { stealth: 'Stealth', isolated: 'Isolated', tor: 'Tor' };
 const PAGES = { history: 'History', bookmarks: 'Bookmarks', downloads: 'Downloads', settings: 'Settings' };
 const builtIn = tab => tab.page === 'newtab' || tab.page in PAGES;
 const RELOAD_ICON = $('reload-path').getAttribute('d');
 const STOP_ICON = 'm4 4 8 8M12 4l-8 8';
 
-let state = { tabs: [], active: 0, permission: null, protection: { site: '', on: true }, find: { matches: 0, active: 0 }, bookmarked: false, downloads: { active: 0, percent: -1 } };
+let state = { tabs: [], active: 0, permission: null, protection: { site: '', on: true }, find: { matches: 0, active: 0 }, tor: { state: 'off', progress: 0, summary: '', problem: '' }, bookmarked: false, downloads: { active: 0, percent: -1 } };
 let editing = false;      // the user changed the address text
 let shownTab = 0;
 let shownPage = '';
@@ -168,14 +170,18 @@ function renderToolbar(tab) {
 
   $('mode').hidden = tab.mode === 'normal';
   $('mode').className = tab.mode;
-  $('mode').textContent = tab.mode === 'stealth' ? 'Stealth' : 'Isolated';
+  $('mode').textContent = MODE_LABELS[tab.mode] ?? '';
   $('zoom').hidden = tab.zoom === 100;
   $('zoom').textContent = `${tab.zoom}%`;
 }
 
 function renderPage(tab) {
   const wasHidden = $('newtab').hidden;
-  $('newtab').hidden = tab.page !== 'newtab';
+  // A Tor tab shows how far Tor is until it can be used.
+  const waiting = tab.mode === 'tor' && (tab.page === 'tor' || (tab.page === 'newtab' && state.tor.state !== 'ready'));
+  $('tor').hidden = !waiting;
+  if (waiting) renderTor();
+  $('newtab').hidden = tab.page !== 'newtab' || waiting;
   $('crashed').hidden = tab.page !== 'crashed';
   for (const name in PAGES) $(name).hidden = tab.page !== name;
   $('newtab-title').textContent = MODES[tab.mode][0];
@@ -183,6 +189,18 @@ function renderPage(tab) {
   if (wasHidden) $('search').value = '';
   const key = `${tab.id} ${tab.page}`;
   if (key !== shownPage) { shownPage = key; loadPage(tab); }
+}
+
+function renderTor() {
+  const { state: now, progress, summary, problem } = state.tor;
+  const failed = now === 'failed';
+  $('tor-title').textContent = failed ? 'Tor is not running' : 'Connecting to Tor';
+  $('tor-progress').hidden = failed;
+  $('tor-progress').value = progress;
+  $('tor-text').textContent = failed ? problem : problem ? `There is a problem: ${problem}` : summary || 'Starting';
+  $('tor-hint').textContent = failed ? 'Tor tabs stay closed to the internet until it runs again.'
+    : 'Nothing loads until Tor is ready. If this takes longer than a minute, your network may be blocking Tor. A bridge can help.';
+  $('tor-retry').hidden = !failed;
 }
 
 function renderBars() {
@@ -238,7 +256,7 @@ host.addEventListener('message', ({ data }) => {
 
 // ── Input ────────────────────────────────────────────────────
 const clicks = {
-  'new-tab': () => send('newTab', { mode: active()?.mode === 'stealth' ? 'stealth' : 'normal' }),
+  'new-tab': () => send('newTab', { mode: ['stealth', 'tor'].includes(active()?.mode) ? active().mode : 'normal' }),
   back: () => send('back'),
   forward: () => send('forward'),
   reload: () => send(active()?.loading ? 'stop' : 'reload'),
@@ -252,6 +270,8 @@ const clicks = {
   'find-previous': () => send('findPrevious'),
   'find-close': closeFind,
   'crashed-reload': () => send('reload'),
+  'tor-retry': () => send('restartTor'),
+  'tor-settings': () => send('openPage', { name: 'settings' }),
 };
 for (const [id, handler] of Object.entries(clicks)) $(id).addEventListener('click', handler);
 for (const b of document.querySelectorAll('[data-mode]')) b.addEventListener('click', () => send('newTab', { mode: b.dataset.mode }));

@@ -35,7 +35,7 @@ std::string SettingsMessage(const Settings& s, const PrivacyStatus& privacy, std
     for (const auto& e : SearchEngines()) engines.push_back({{"id", std::string(e.id)}, {"name", std::string(e.name)}});
     return Dump({{"type", "settings"}, {"engines", engines}, {"version", std::string(version)},
                  {"values", {{"search", s.search}, {"restoreTabs", s.restore_tabs}, {"saveHistory", s.save_history},
-                             {"askDownload", s.ask_download}, {"blockAds", s.block_ads}, {"fingerprint", s.fingerprint}, {"dns", s.dns}, {"historyDays", std::to_string(s.history_days)}}},
+                             {"askDownload", s.ask_download}, {"blockAds", s.block_ads}, {"fingerprint", s.fingerprint}, {"dns", s.dns}, {"torBridge", s.tor_bridge}, {"torBridgeLines", s.tor_bridge_lines}, {"historyDays", std::to_string(s.history_days)}}},
                  {"privacy", {{"listsUpdated", privacy.lists_updated}, {"rules", privacy.rules}, {"updating", privacy.updating}, {"dns", privacy.dns}}}});
 }
 

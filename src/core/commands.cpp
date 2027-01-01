@@ -55,6 +55,8 @@ const std::unordered_map<std::string_view, Command>& Names() {
         {"setSetting", Command::SetSetting},
         {"setProtection", Command::SetProtection},
         {"updateLists", Command::UpdateLists},
+        {"restartTor", Command::RestartTor},
+        {"newIdentity", Command::NewIdentity},
     };
     return names;
 }
@@ -128,7 +130,7 @@ std::optional<UiMessage> ParseUiMessage(std::string_view text) {
             const auto mode = doc.find("mode");
             if (mode == doc.end() || !mode->is_string()) return std::nullopt;
             const auto parsed = ParseMode(mode->get_ref<const std::string&>());
-            if (!parsed || !ModeAvailable(*parsed)) return std::nullopt;
+            if (!parsed) return std::nullopt;
             msg.mode = *parsed;
             break;
         }
@@ -225,6 +227,7 @@ std::optional<UiMessage> ShortcutFor(const KeyChord& k) {
             return m;
         }
         if (k.key == kPlus) return Make(Command::ZoomIn);
+        if (k.key == 'U') return Make(Command::NewIdentity);
         if (k.key == 'O') return MakePage(PageKind::Bookmarks);
         return std::nullopt;
     }
@@ -282,6 +285,7 @@ std::string SerializeUiState(const UiState& state) {
                 {"permission", nullptr},
                 {"find", {{"matches", state.find_matches}, {"active", state.find_active}}},
                 {"protection", {{"site", state.protection_site}, {"on", state.protection_on}}},
+                {"tor", {{"state", std::string(TorStateName(state.tor.state))}, {"progress", state.tor.progress}, {"summary", state.tor.summary}, {"problem", state.tor.problem}}},
                 {"bookmarked", state.bookmarked},
                 {"downloads", {{"active", state.downloads_active}, {"percent", state.downloads_percent}}}};
     if (state.permission)

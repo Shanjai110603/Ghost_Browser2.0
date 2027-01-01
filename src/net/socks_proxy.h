@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -18,7 +19,18 @@ public:
     using Done = std::function<void(std::vector<dns::Address>)>;
     using Resolve = std::function<void(const std::string& host, Done done)>;
 
+    // Looks names up with `resolve` and connects directly.
     explicit SocksProxy(Resolve resolve);
+
+    // Passes everything to another SOCKS5 proxy, which is Tor, names included.
+    // Never connects anywhere else: without a route every connection is refused.
+    struct Route {
+        uint16_t port = 0;
+        std::string user, password;
+    };
+    SocksProxy();
+    // Ends all open connections, so nothing continues on the old route.
+    void SetRoute(std::optional<Route> route);
     ~SocksProxy();
     SocksProxy(const SocksProxy&) = delete;
     SocksProxy& operator=(const SocksProxy&) = delete;

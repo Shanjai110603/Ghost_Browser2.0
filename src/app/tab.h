@@ -40,6 +40,7 @@ public:
     virtual HWND ParentWindow() = 0;
     virtual TabState* StateOf(TabId id) = 0;
     virtual Privacy& PrivacyOf() = 0;
+    virtual bool TorReady() = 0;
     virtual void TabChanged(TabId id) = 0;
     virtual void TabReady(TabId id) = 0;
     virtual void TabCloseRequested(TabId id) = 0;
@@ -90,6 +91,7 @@ public:
     // Empties the page but keeps the WebView, so its downloads can finish.
     void Drain();
 
+    bool is_tor() const { return mode_ == SecurityMode::Tor; }
     bool ready() const { return static_cast<bool>(webview_); }
     ICoreWebView2* webview() const { return webview_.get(); }
     const std::shared_ptr<WebEnvironment>& environment() const { return environment_; }
@@ -98,6 +100,7 @@ public:
 private:
     void Ensure();
     void Setup(ICoreWebView2Controller* controller);
+    void HideTimeZone(std::function<void()> then);
     void Begin();
     void EnterPage(const std::string& url);
     void FilterRequest(ICoreWebView2WebResourceRequestedEventArgs* args);

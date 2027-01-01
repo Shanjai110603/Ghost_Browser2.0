@@ -1,6 +1,7 @@
 # Pinned third-party files. Every download is checked against its SHA-256.
 set(GHOST_DEPS "${CMAKE_BINARY_DIR}/deps")
 
+# More addresses may follow `dest`; they are tried if the first one fails.
 function(ghost_fetch url hash dest)
     if(EXISTS "${dest}")
         file(SHA256 "${dest}" actual)
@@ -8,13 +9,21 @@ function(ghost_fetch url hash dest)
             return()
         endif()
     endif()
-    message(STATUS "Downloading ${url}")
-    file(DOWNLOAD "${url}" "${dest}" EXPECTED_HASH SHA256=${hash} TLS_VERIFY ON STATUS result)
-    list(GET result 0 code)
-    if(NOT code EQUAL 0)
+    foreach(source IN LISTS url ARGN)
+        message(STATUS "Downloading ${source}")
+        file(DOWNLOAD "${source}" "${dest}" TLS_VERIFY ON STATUS result)
+        list(GET result 0 code)
+        if(code EQUAL 0)
+            file(SHA256 "${dest}" actual)
+            if(actual STREQUAL hash)
+                return()
+            endif()
+            file(REMOVE "${dest}")
+            message(FATAL_ERROR "Wrong content: ${source}\n  expected ${hash}\n  got      ${actual}")
+        endif()
         file(REMOVE "${dest}")
-        message(FATAL_ERROR "Download failed: ${url} (${result})")
-    endif()
+    endforeach()
+    message(FATAL_ERROR "Download failed: ${url} (${result})")
 endfunction()
 
 ghost_fetch(https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp
@@ -58,6 +67,27 @@ if(NOT EXISTS "${GHOST_LISTS}/suffixes.txt")
     file(COPY_FILE "${GHOST_DEPS}/filterlists/package/filterlists/8C13E995-8F06-4927-BEA7-6C845FB7EEBF" "${GHOST_LISTS}/easylist.txt")
     file(COPY_FILE "${GHOST_DEPS}/filterlists/package/filterlists/D72B6F06-52B2-4FED-96A2-1BF59CDD7AEC" "${GHOST_LISTS}/easyprivacy.txt")
     file(COPY_FILE "${GHOST_DEPS}/psl/package/data/rules.js" "${GHOST_LISTS}/suffixes.txt")
+endif()
+
+# Tor, from the Tor Project's signed release 16.0.4. The signature was checked
+# against the Tor Browser Developers key
+# EF6E 286D DA85 EA2A 4BA7  DE68 4E2C 6E87 9329 8290 when this hash was set.
+# Old releases move from the first address to the second.
+set(TOR_VERSION 16.0.4)
+set(tor_file "tor-expert-bundle-windows-x86_64-${TOR_VERSION}.tar.gz")
+if(WIN32)
+    ghost_fetch("https://dist.torproject.org/torbrowser/${TOR_VERSION}/${tor_file}"
+        a604c095282582fb7a466a47c945715f0ea148cbe8bbfe71a070970c702dbbd9
+        "${GHOST_DEPS}/${tor_file}"
+        "https://archive.torproject.org/tor-package-archive/torbrowser/${TOR_VERSION}/${tor_file}")
+    set(GHOST_TOR "${GHOST_DEPS}/tor-${TOR_VERSION}")
+    if(NOT EXISTS "${GHOST_TOR}/docs/tor.txt")
+        file(ARCHIVE_EXTRACT INPUT "${GHOST_DEPS}/${tor_file}" DESTINATION "${GHOST_TOR}"
+            PATTERNS "tor/tor.exe" "tor/pluggable_transports/lyrebird.exe" "tor/pluggable_transports/pt_config.json" "docs/tor.txt" "docs/lyrebird.txt" "docs/openssl.txt" "docs/libevent.txt" "docs/zlib.txt")
+    endif()
+    # The browser checks these again before every start.
+    file(SHA256 "${GHOST_TOR}/tor/tor.exe" GHOST_TOR_HASH)
+    file(SHA256 "${GHOST_TOR}/tor/pluggable_transports/lyrebird.exe" GHOST_LYREBIRD_HASH)
 endif()
 
 if(WIN32)

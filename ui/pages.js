@@ -180,10 +180,13 @@ function showSettings({ engines, values, version, privacy }) {
     const value = values[input.dataset.setting];
     if (input.type === 'checkbox') input.checked = value; else input.value = value;
   }
+  $('bridge-form').hidden = values.torBridge !== 'custom';
+  if (document.activeElement !== $('bridge-lines')) $('bridge-lines').value = values.torBridgeLines;
   $('version').textContent = version;
 }
 for (const input of document.querySelectorAll('[data-setting]'))
   input.addEventListener('change', () => send('setSetting', { name: input.dataset.setting, text: String(input.type === 'checkbox' ? input.checked : input.value) }));
+$('bridge-form').addEventListener('submit', e => { e.preventDefault(); send('setSetting', { name: 'torBridgeLines', text: $('bridge-lines').value.trim() }); });
 $('lists-update').addEventListener('click', () => send('updateLists'));
 $('clear-run').addEventListener('click', () => {
   const picked = { history: $('clear-history').checked, downloads: $('clear-downloads').checked, siteData: $('clear-site-data').checked, cache: $('clear-cache').checked };

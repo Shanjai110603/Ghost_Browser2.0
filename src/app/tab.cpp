@@ -73,6 +73,7 @@ Tab::~Tab() {
 void Tab::Reset() {
     security_events_.reset();
     webview_.reset();
+    pending_url_.clear();
     find_listening_ = false;
     script_id_.clear();
     ++script_version_;
@@ -121,13 +122,25 @@ void Tab::Setup(ICoreWebView2Controller* controller) {
             s4->put_IsPasswordAutosaveEnabled(FALSE);
             s4->put_IsGeneralAutofillEnabled(FALSE);
         }
+        // SmartScreen would tell Microsoft which pages a Tor tab opens.
+        if (mode_ == SecurityMode::Tor)
+            if (const auto s8 = GHOST_QUERY(ICoreWebView2Settings8, settings.get())) s8->put_IsReputationCheckingRequired(FALSE);
     }
     ListenToPage();
     ListenToNavigation();
     ListenToRequests();
     ListenToSecurity();
     // No page may load before the script is in place.
-    RefreshScript([this] { Begin(); });
+    HideTimeZone([this] { RefreshScript([this] { Begin(); }); });
+}
+
+void Tab::HideTimeZone(std::function<void()> then) {
+    if (mode_ != SecurityMode::Tor) return then();
+    const HRESULT hr = webview_->CallDevToolsProtocolMethod(L"Emulation.setTimezoneOverride", L"{\"timezoneId\":\"UTC\"}", GHOST_CALLBACK(ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, Guard([this, then](HRESULT result, LPCWSTR) {
+        if (FAILED(result)) LogError("Time zone", result);
+        if (webview_) then();
+    })));
+    if (FAILED(hr)) then();
 }
 
 void Tab::Begin() {
@@ -345,6 +358,8 @@ void Tab::ListenToRequests() {
         args->get_PermissionKind(&kind);
         const char* name = PermissionName(kind);
         if (!name) return;
+        // These would reveal where the PC is.
+        if (mode_ == SecurityMode::Tor && (kind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION || kind == COREWEBVIEW2_PERMISSION_KIND_LOCAL_NETWORK || kind == COREWEBVIEW2_PERMISSION_KIND_LOOPBACK_NETWORK)) return;
         CoString uri;
         args->get_Uri(uri.put());
         PermissionRequest request;
@@ -359,6 +374,10 @@ void Tab::ListenToRequests() {
         };
         host_.TabPermission(std::move(request));
     })), &token);
+
+    // Links like mailto: open other programs, which don't use Tor.
+    if (const auto view18 = GHOST_QUERY(ICoreWebView2_18, webview_.get()); view18 && mode_ == SecurityMode::Tor)
+        view18->add_LaunchingExternalUriScheme(GHOST_CALLBACK(ICoreWebView2LaunchingExternalUriSchemeEventHandler, [](ICoreWebView2*, ICoreWebView2LaunchingExternalUriSchemeEventArgs* args) { args->put_Cancel(TRUE); }), &token);
 
     if (const auto view4 = GHOST_QUERY(ICoreWebView2_4, webview_.get())) {
         view4->add_DownloadStarting(GHOST_CALLBACK(ICoreWebView2DownloadStartingEventHandler, Guard([this](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args) {
@@ -419,6 +438,16 @@ void Tab::RefreshHistory() {
 }
 
 void Tab::Navigate(const std::string& target) {
+    if (mode_ == SecurityMode::Tor && !host_.TorReady()) {
+        // The window opens the address once Tor is ready.
+        if (auto* state = host_.StateOf(id_)) {
+            state->page = PageKind::Tor;
+            state->url = target;
+            state->loading = false;
+        }
+        host_.TabChanged(id_);
+        return;
+    }
     if (auto* state = host_.StateOf(id_)) {
         state->page = PageKind::Web;
         state->url = target;

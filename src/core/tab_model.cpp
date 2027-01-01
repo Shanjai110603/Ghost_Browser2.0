@@ -23,6 +23,7 @@ std::string_view PageKindName(PageKind k) {
         case PageKind::NewTab: return "newtab";
         case PageKind::Web: return "web";
         case PageKind::Crashed: return "crashed";
+        case PageKind::Tor: return "tor";
         case PageKind::History: return "history";
         case PageKind::Bookmarks: return "bookmarks";
         case PageKind::Downloads: return "downloads";

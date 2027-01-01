@@ -19,6 +19,7 @@ enum class PageKind : uint8_t {
     NewTab,   // drawn by the browser UI
     Web,      // the tab's own WebView
     Crashed,  // drawn by the browser UI
+    Tor,      // drawn by the browser UI: a Tor tab waiting for Tor
     // Built-in pages, also drawn by the browser UI. Always in Normal tabs.
     History, Bookmarks, Downloads, Settings,
 };
