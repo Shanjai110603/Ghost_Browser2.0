@@ -19,6 +19,7 @@ function loadPage(tab) {
     case 'bookmarks': send('loadBookmarks', { index: 50000 }); break;
     case 'downloads': send('loadDownloads'); break;
     case 'settings': send('loadSettings'); break;
+    case 'passwords': send('loadPasswords'); break;
   }
 }
 
@@ -162,6 +163,98 @@ function showDownloads(items) {
 }
 $('downloads-clear').addEventListener('click', () => send('clearDownloads'));
 
+// ── Passwords ────────────────────────────────────────────────
+let allPasswords = [], editingId = -1, changingLock = false;  // id 0 adds a new one
+function vaultChanged() {
+  if (state.passwords.state !== 'open') { allPasswords = []; editingId = -1; changingLock = false; $('edit-secret').value = ''; }
+  showPasswords();
+}
+function showPasswords() {
+  const { state: vault, usesPassword, busy } = state.passwords;
+  const open = vault === 'open', setup = vault === 'none' || (open && changingLock);
+  $('passwords-text').textContent = busy ? 'One moment' : {
+    none: 'Saved passwords are encrypted on this PC and never sent anywhere. Choose how to lock them.',
+    locked: 'Your passwords are locked.', damaged: 'The password file is damaged and can’t be opened. You can delete it and start again.', open: '',
+  }[vault];
+  $('passwords-text').hidden = !$('passwords-text').textContent;
+  $('passwords-setup').hidden = !setup || busy;
+  $('setup-cancel').hidden = vault === 'none';
+  $('passwords-unlock').hidden = vault !== 'locked' || busy;
+  $('passwords-master').hidden = !usesPassword;
+  $('password-edit').hidden = !open || editingId < 0;
+  for (const id of ['passwords-search', 'passwords-add', 'passwords-lock', 'passwords-list', 'change-row']) $(id).hidden = !open || setup;
+  $('delete-row').hidden = vault === 'none';
+  $('lock-kind').textContent = usesPassword ? 'With your master password.' : 'With your Windows account.';
+  const words = $('passwords-search').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = allPasswords.filter(p => words.every(w => `${p.origin} ${p.username}`.toLowerCase().includes(w))).sort((a, b) => a.origin.replace(/^\w+:\/\/(www\.)?/, '').localeCompare(b.origin.replace(/^\w+:\/\/(www\.)?/, '')));
+  const rows = found.slice(0, MAX_ROWS).map(p => {
+    const row = el('div', 'item');
+    const label = `${p.username || 'no user name'} on ${p.origin}`;
+    const info = el('div', 'login');
+    info.append(el('span', '', p.origin.replace('https://', '')), el('span', 'url', p.username || 'No user name'));
+    const secret = el('code');
+    secret.dataset.id = p.id;
+    secret.hidden = true;
+    row.append(info, secret,
+      button('Show', 'small', e => { if (secret.hidden) send('showPassword', { request: p.id }); else { secret.hidden = true; secret.textContent = ''; } e.target.textContent = secret.hidden && e.target.textContent === 'Hide' ? 'Show' : 'Hide'; }, label),
+      button('Copy', 'small', () => send('copyPassword', { request: p.id, secret: '' }), label), button('Edit', 'small', () => editPassword(p), label), button('Remove', 'small', () => send('removePassword', { request: p.id }), label));
+    return row;
+  });
+  if (found.length > MAX_ROWS) rows.push(el('p', 'hint', `Showing the first ${MAX_ROWS} of ${found.length}. Search to find the others.`));
+  if (!found.length) rows.push(el('p', 'empty', words.length ? 'No passwords match.' : 'Sign in to a website and the browser offers to save the password.'));
+  $('passwords-list').replaceChildren(...rows);
+}
+function showSecret({ id, text }) {
+  const box = $('passwords-list').querySelector(`code[data-id="${id}"]`);
+  if (box) { box.textContent = text; box.hidden = false; }
+}
+function useGenerated(text) {
+  if (!text) return showNotice('No password could be generated.');
+  if (wanted === 'page') { send('fillNewPassword', { secret: text }); showKey(false); }
+  else { $('edit-secret').value = text; $('edit-secret').type = 'text'; }
+  wanted = '';
+}
+function editPassword(p) {
+  editingId = p.id;
+  $('edit-site').value = p.origin;
+  $('edit-name').value = p.username;
+  $('edit-secret').value = '';
+  $('edit-secret').type = 'password';
+  $('edit-secret').required = !p.id;
+  $('edit-secret').placeholder = p.id ? 'Leave empty to keep it' : '';
+  showPasswords();
+  $('edit-site').focus();
+}
+function closeEdit() { editingId = -1; $('edit-secret').value = ''; showPasswords(); }
+$('passwords-search').addEventListener('input', showPasswords);
+$('passwords-add').addEventListener('click', () => editPassword({ id: 0, origin: '', username: '' }));
+$('passwords-lock').addEventListener('click', () => send('lockVault'));
+$('passwords-delete').addEventListener('click', () => send('deleteVault'));
+$('passwords-unlock').addEventListener('submit', e => { e.preventDefault(); send('unlockVault', { secret: $('passwords-master').value }); $('passwords-master').value = ''; });
+$('lock-change').addEventListener('click', () => { changingLock = true; showPasswords(); });
+const closeSetup = () => { changingLock = false; $('setup-first').value = $('setup-second').value = ''; showPasswords(); };
+$('setup-cancel').addEventListener('click', closeSetup);
+for (const r of document.querySelectorAll('[name=lock]')) r.addEventListener('change', () => { $('setup-fields').hidden = r.value !== 'password'; });
+$('passwords-setup').addEventListener('submit', e => {
+  e.preventDefault();
+  let secret = '';
+  if (document.querySelector('[name=lock]:checked').value === 'password') {
+    secret = $('setup-first').value;
+    if (secret.length < 10) return showNotice('Use at least 10 characters. Four or more random words work well.');
+    if (secret !== $('setup-second').value) return showNotice('The two passwords are not the same.');
+  }
+  send('setVaultLock', { secret });
+  closeSetup();
+});
+$('edit-generate').addEventListener('click', () => { wanted = 'edit'; send('generatePassword', { index: 20, allow: true }); });
+$('edit-cancel').addEventListener('click', closeEdit);
+$('password-edit').addEventListener('submit', e => {
+  e.preventDefault();
+  const site = $('edit-site').value.trim();
+  send('savePassword', { request: editingId, text: site.includes('://') ? site : `https://${site}`, name: $('edit-name').value.trim(), secret: $('edit-secret').value });
+  closeEdit();
+});
+
 // ── Settings ─────────────────────────────────────────────────
 const DNS_STATUS = {
   encrypted: 'On. Your network can’t read or change the names you look up, but it can usually still tell which sites you connect to.',
@@ -200,8 +293,9 @@ let noticeTimer = 0;
 function showNotice(text) {
   $('notice').textContent = text;
   $('notice').hidden = false;
+  reportLayout();
   clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 5000);
+  noticeTimer = setTimeout(() => { $('notice').hidden = true; reportLayout(); }, 5000);
 }
 function pageMessage(data) {
   const tab = active();
@@ -213,6 +307,9 @@ function pageMessage(data) {
       break;
     case 'downloads': showDownloads(data.items); break;
     case 'settings': showSettings(data); break;
+    case 'passwords': allPasswords = data.items; showPasswords(); break;
+    case 'password': showSecret(data); break;
+    case 'generated': useGenerated(data.text); break;
     case 'notice': $('clear-run').disabled = false; showNotice(data.text); break;
     case 'changed': if (tab?.page === data.what) { if (data.what === 'history') loadHistory(); else loadPage(tab); } break;
   }

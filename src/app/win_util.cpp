@@ -77,12 +77,14 @@ std::string ReadWholeFile(const fs::path& file) {
 bool WriteFileAtomically(const fs::path& file, std::string_view content) {
     auto temp = file;
     temp += L".tmp";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        out.write(content.data(), static_cast<std::streamsize>(content.size()));
-        out.flush();
-        if (!out) return false;
-    }
+    const HANDLE out = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (out == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    // On the disk before it replaces the old file, or a power cut could leave
+    // neither of them.
+    const bool ok = content.size() <= MAXDWORD && WriteFile(out, content.data(), static_cast<DWORD>(content.size()), &written, nullptr) && written == content.size() && FlushFileBuffers(out);
+    CloseHandle(out);
+    if (!ok) return false;
     return MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 }
 

@@ -12,6 +12,7 @@
 #include "app/web_environment.h"
 #include "core/commands.h"
 #include "core/tab_model.h"
+#include "vault/page_login.h"
 
 namespace ghost::app {
 
@@ -28,6 +29,8 @@ struct PermissionRequest {
     TabId tab = 0;
     PermissionPrompt prompt;
     std::function<void(bool)> answer;
+    // For questions that outlive the page they came from. 0 for the others.
+    ULONGLONG expires = 0;
     void Answer(bool allow) {
         if (const auto call = std::exchange(answer, nullptr)) call(allow);
     }
@@ -50,6 +53,8 @@ public:
     virtual void TabVisited(TabId id) = 0;
     virtual void TabTitled(TabId id) = 0;
     virtual void TabNavigated(TabId id) = 0;
+    virtual bool WatchesLogins(TabId id) = 0;
+    virtual void TabLogin(TabId id, LoginEvent login) = 0;
     virtual void TabFullScreen(TabId id, bool on) = 0;
     virtual void TabFindResult(TabId id, int matches, int active) = 0;
     virtual void TabBrowserProcessGone(TabId id) = 0;
@@ -82,6 +87,10 @@ public:
     // `then`.
     void RefreshScript(std::function<void()> then);
 
+    // Fills in a login ("fill") or a new password ("new"), only if the page still
+    // belongs to `origin`. `done` gets what the script reports.
+    void RunLogin(const std::string& action, const std::string& origin, const std::string& username, const std::string& password, std::function<void(std::string)> done);
+
     void Place(const RECT& bounds, bool visible);
     void Focus();
     void ParentMoved();
@@ -109,6 +118,11 @@ private:
     void ListenToNavigation();
     void ListenToRequests();
     void ListenToSecurity();
+    void ListenToLogins();
+    void Command(const wchar_t* method, const std::string& parameters, std::function<void(std::string)> done);
+    void OpenWorld(std::function<void(int64_t)> then);
+    void WatchLogins();
+    void LoginLeft();
     void LoadFavicon();
     void RefreshHistory();
     ComPtr<ICoreWebView2Find> Finder() const;
@@ -138,10 +152,14 @@ private:
     UINT64 navigation_ = 0;             // the newest load
     uint32_t page_flags_ = 0;
     bool blocking_ = false;
+    // Sign-in forms
+    int64_t world_ = -1;  // where the watching script runs
+    LoginEvent attempt_;  // sent, but not known to have worked
+    ULONGLONG attempted_ = 0;
 
     ComPtr<ICoreWebView2Controller> controller_;
     ComPtr<ICoreWebView2> webview_;
-    ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> security_events_;
+    ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> security_events_, login_events_;
 };
 
 }  // namespace ghost::app

@@ -1,8 +1,8 @@
-add_executable(ghost_core_tests core/test_core.cpp core/test_store.cpp core/test_filter.cpp core/test_tor.cpp net/test_net.cpp)
+add_executable(ghost_core_tests core/test_core.cpp core/test_store.cpp core/test_filter.cpp core/test_tor.cpp net/test_net.cpp vault/test_vault.cpp)
 target_compile_definitions(ghost_core_tests PRIVATE GHOST_LISTS="${GHOST_LISTS}")
-target_link_libraries(ghost_core_tests PRIVATE ghost_core ghost_net)
+target_link_libraries(ghost_core_tests PRIVATE ghost_core ghost_net ghost_vault)
 add_executable(ghost_core_fuzz core/fuzz_core.cpp)
-target_link_libraries(ghost_core_fuzz PRIVATE ghost_core)
+target_link_libraries(ghost_core_fuzz PRIVATE ghost_core ghost_vault)
 
 if(MINGW)
     target_link_options(ghost_core_tests PRIVATE -static)

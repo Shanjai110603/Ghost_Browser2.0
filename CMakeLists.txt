@@ -51,6 +51,19 @@ if(WIN32)
     target_link_libraries(ghost_net PUBLIC ws2_32)
 endif()
 
+# The password vault. Windows does the encryption; OpenSSL stands in for it when
+# the tests run elsewhere.
+add_library(ghost_vault STATIC src/vault/crypto.cpp src/vault/page_login.cpp src/vault/vault.cpp)
+target_link_libraries(ghost_vault PUBLIC ghost_core PRIVATE monocypher)
+if(WIN32)
+    target_sources(ghost_vault PRIVATE src/vault/crypto_win.cpp)
+    target_link_libraries(ghost_vault PUBLIC bcrypt)
+else()
+    find_package(OpenSSL REQUIRED)
+    target_sources(ghost_vault PRIVATE src/vault/crypto_openssl.cpp)
+    target_link_libraries(ghost_vault PUBLIC OpenSSL::Crypto)
+endif()
+
 if(WIN32)
     add_subdirectory(src/app)
 endif()

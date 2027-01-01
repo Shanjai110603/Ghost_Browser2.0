@@ -35,7 +35,7 @@ std::string SettingsMessage(const Settings& s, const PrivacyStatus& privacy, std
     for (const auto& e : SearchEngines()) engines.push_back({{"id", std::string(e.id)}, {"name", std::string(e.name)}});
     return Dump({{"type", "settings"}, {"engines", engines}, {"version", std::string(version)},
                  {"values", {{"search", s.search}, {"restoreTabs", s.restore_tabs}, {"saveHistory", s.save_history},
-                             {"askDownload", s.ask_download}, {"blockAds", s.block_ads}, {"fingerprint", s.fingerprint}, {"dns", s.dns}, {"torBridge", s.tor_bridge}, {"torBridgeLines", s.tor_bridge_lines}, {"historyDays", std::to_string(s.history_days)}}},
+                             {"askDownload", s.ask_download}, {"blockAds", s.block_ads}, {"fingerprint", s.fingerprint}, {"dns", s.dns}, {"torBridge", s.tor_bridge}, {"torBridgeLines", s.tor_bridge_lines}, {"savePasswords", s.save_passwords}, {"vaultLockMinutes", std::to_string(s.vault_lock_minutes)}, {"historyDays", std::to_string(s.history_days)}}},
                  {"privacy", {{"listsUpdated", privacy.lists_updated}, {"rules", privacy.rules}, {"updating", privacy.updating}, {"dns", privacy.dns}}}});
 }
 
@@ -53,6 +53,13 @@ std::string SuggestionsMessage(std::string_view text, const std::vector<Suggesti
     for (const auto& s : suggestions) items.push_back({{"url", s.url}, {"title", s.title}, {"bookmarked", s.bookmarked}});
     return Dump({{"type", "suggestions"}, {"text", std::string(text)}, {"items", items}});
 }
+
+std::string PasswordsMessage(const std::vector<PasswordRow>& rows) {
+    json items = json::array();
+    for (const auto& r : rows) items.push_back({{"id", r.id}, {"origin", r.origin}, {"username", r.username}, {"changed", r.changed}});
+    return Dump({{"type", "passwords"}, {"items", items}});
+}
+std::string SecretMessage(std::string_view type, uint32_t id, std::string_view secret) { return Dump({{"type", std::string(type)}, {"id", id}, {"text", std::string(secret)}}); }
 
 std::string NoticeMessage(std::string_view text) { return Dump({{"type", "notice"}, {"text", std::string(text)}}); }
 

@@ -20,6 +20,7 @@ A privacy-focused web browser for Windows, built on Microsoft's WebView2 (Chromi
 - Settings, and clearing of history, cookies and cache
 - Connection label taken from Chromium's own verdict
 - Tor tabs with a separate route for every tab, optional bridges, `.onion` addresses, and "New Tor identity" to start over
+- Password vault, encrypted with a master password or your Windows account. It offers to save, fills in when you click, makes random passwords and locks by itself.
 - Four kinds of tab:
 
 | Mode | What it does |
@@ -36,9 +37,8 @@ Stealth, Isolated and Tor tabs are never written to history, bookmarks, the save
 The other three modes don't hide your IP address. Fingerprinting gets harder, but websites can still recognise many devices.
 
 ## Planned, not built yet
-1. Password vault
-2. AI sidebar
-3. Installer and signed releases. The files in `installers/` and the Python files in `scripts/` belong to the old prototype and don't work with this version.
+1. AI sidebar
+2. Installer and signed releases. The files in `installers/` and the Python files in `scripts/` belong to the old prototype and don't work with this version.
 
 ## Build
 You need Windows 10 21H2 or newer and Visual Studio 2022 or newer with the **Desktop development with C++** workload. Libraries are downloaded and checked against fixed SHA-256 hashes.
@@ -54,13 +54,15 @@ The browser is at `build\bin\Release\ghost_browser.exe`. The self test opens a w
 |---|---|
 | `src/core` | Browser logic without any Windows code; builds and is tested on Linux too |
 | `src/net` | Encrypted DNS, the local proxy behind it, and the connection to Tor; also tested on Linux |
+| `src/vault` | Encryption of saved passwords and the handling of sign-in forms; also tested on Linux |
 | `src/app` | Window, tabs and WebView2 |
 | `ui` | Toolbar and built-in pages, and in `ui/inject` the scripts that run in web pages; compiled into the program |
-| `tests` | Core tests, fuzz test, `node tests/ui/ui.test.js` for the toolbar and `node tests/ui/fingerprint.test.js` for the page scripts (both need Playwright) |
+| `tests` | Core tests, fuzz test, `node tests/ui/ui.test.js` for the toolbar, and `node tests/ui/fingerprint.test.js` and `node tests/ui/login.test.js` for the page scripts (all need Playwright) |
 
 Security design and known limits: [THREAT_MODEL.md](THREAT_MODEL.md)
 
 ## Included programs and data
+- [Monocypher](https://monocypher.org) 4.0.3, for Argon2id. BSD-2-Clause or CC0.
 - [Tor](https://www.torproject.org) and its bridge program lyrebird, unchanged from the Tor Project's release 16.0.4 (Tor Expert Bundle), whose signature was checked. Their licences are in `tor\licenses` next to the browser.
 - [EasyList and EasyPrivacy](https://easylist.to) by the EasyList authors, under GPL-3.0 or CC BY-SA 3.0. Included unchanged, from the `@eyeo/filterlists` package (GPL-3.0).
 - [Public Suffix List](https://publicsuffix.org) by Mozilla, under MPL-2.0, from the `psl` package (MIT).

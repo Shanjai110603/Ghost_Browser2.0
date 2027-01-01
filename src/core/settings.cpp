@@ -31,6 +31,7 @@ bool ApplySetting(Settings& s, std::string_view name, std::string_view value) {
     if (name == "saveHistory") return SetBool(s.save_history, value);
     if (name == "askDownload") return SetBool(s.ask_download, value);
     if (name == "blockAds") return SetBool(s.block_ads, value);
+    if (name == "savePasswords") return SetBool(s.save_passwords, value);
     if (name == "fingerprint") return SetBool(s.fingerprint, value);
     if (name == "dns") {
         if (value != "quad9" && value != "cloudflare" && value != "system") return false;
@@ -54,6 +55,13 @@ bool ApplySetting(Settings& s, std::string_view name, std::string_view value) {
         for (const auto& e : kEngines) {
             if (e.id != value) continue;
             s.search = value;
+            return true;
+        }
+    }
+    if (name == "vaultLockMinutes") {
+        for (const int minutes : {0, 1, 5, 15, 60}) {
+            if (value != std::to_string(minutes)) continue;
+            s.vault_lock_minutes = minutes;
             return true;
         }
     }

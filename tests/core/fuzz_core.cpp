@@ -6,6 +6,8 @@
 #include <random>
 #include <string>
 
+#include "vault/page_login.h"
+#include "vault/vault.h"
 #include "core/bookmarks_html.h"
 #include "core/commands.h"
 #include "core/download.h"
@@ -73,6 +75,12 @@ int main(int argc, char** argv) {
         for (const auto& tab : ghost::ParseSession(s).tabs)
             if (!ghost::url::IsWebUrl(tab.url)) return 1;
         (void)ghost::IsRiskyFile(s);
+        (void)ghost::Vault(s, [](const std::string&) { return true; });
+        (void)ghost::IsolatedWorldRequest(s);
+        (void)ghost::ParseWorld(s);
+        (void)ghost::ParseCallResult(s);
+        if (const auto login = ghost::ParseLoginEvent(s, 7); login && !login->done && ghost::LoginOrigin(login->origin) != login->origin) return 1;
+        if (const auto origin = ghost::LoginOrigin(s); ghost::LoginOrigin(origin) != origin) return 1;
         (void)ghost::ParseTorBootstrap(s);
         (void)ghost::ParseTorListener(s);
         if (const auto bridges = ghost::ParseBridges(s)) {

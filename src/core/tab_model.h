@@ -21,10 +21,10 @@ enum class PageKind : uint8_t {
     Crashed,  // drawn by the browser UI
     Tor,      // drawn by the browser UI: a Tor tab waiting for Tor
     // Built-in pages, also drawn by the browser UI. Always in Normal tabs.
-    History, Bookmarks, Downloads, Settings,
+    History, Bookmarks, Downloads, Settings, Passwords,
 };
 std::string_view PageKindName(PageKind k);
-// One of the four built-in pages, by name.
+// One of the built-in pages, by name.
 std::optional<PageKind> ParseBuiltInPage(std::string_view name);
 
 struct TabState {

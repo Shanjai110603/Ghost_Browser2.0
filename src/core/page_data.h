@@ -23,6 +23,14 @@ std::string SettingsMessage(const Settings& settings, const PrivacyStatus& priva
 std::string HidingScript(std::string_view source, std::string_view css);
 std::string FingerprintScript(std::string_view source, std::string_view key, const std::vector<std::string>& off_for);
 std::string SuggestionsMessage(std::string_view text, const std::vector<Suggestion>& items);
+struct PasswordRow {
+    uint32_t id;
+    std::string origin, username;
+    int64_t changed;
+};
+// Everything but the passwords, which are sent one at a time on request.
+std::string PasswordsMessage(const std::vector<PasswordRow>& rows);
+std::string SecretMessage(std::string_view type, uint32_t id, std::string_view secret);
 std::string NoticeMessage(std::string_view text);
 
 }  // namespace ghost

@@ -63,7 +63,7 @@ void BrowserWindow::OpenPage(PageKind page) {
     auto* state = model_.Find(id);
     if (!state) return;
     state->page = page;
-    state->title = page == PageKind::History ? "History" : page == PageKind::Bookmarks ? "Bookmarks" : page == PageKind::Downloads ? "Downloads" : "Settings";
+    state->title = page == PageKind::History ? "History" : page == PageKind::Bookmarks ? "Bookmarks" : page == PageKind::Downloads ? "Downloads" : page == PageKind::Passwords ? "Passwords" : "Settings";
     ActivateTab(id);
     if (ui_controller_) ui_controller_->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
 }

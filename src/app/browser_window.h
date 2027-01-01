@@ -10,6 +10,7 @@
 
 #include "app/com.h"
 #include "app/downloads.h"
+#include "app/passwords.h"
 #include "app/privacy.h"
 #include "app/tab.h"
 #include "app/tor.h"
@@ -92,6 +93,18 @@ private:
     void SetProtection(const std::string& site, bool on);
     void AskForNormalDns();
 
+    // Passwords, in browser_passwords.cpp
+    bool ExecutePasswordCommand(const UiMessage& message);
+    std::string PasswordOrigin(const TabState* tab) const;
+    PasswordState PasswordUiState();
+    void PasswordsChanged();
+    void KeepLogin(LoginEvent login);
+    void SavePending();
+    void ForgetPending();
+    void Unlocked(bool ok);
+    void PasswordTick();
+    void FillResult(const std::string& result);
+
     // Tor
     void TorChanged();
     void StartTor();
@@ -110,7 +123,8 @@ private:
     Tab* FindTab(TabId id);
     std::shared_ptr<WebEnvironment> EnvironmentFor(SecurityMode mode);
     void SaveSession();
-    void DropPermissions(TabId id);
+    // `all` includes questions that outlive the page, like saving a password.
+    void DropPermissions(TabId id, bool all);
     void SetFullScreen(bool on);
     void Zoom(int direction);
 
@@ -127,7 +141,9 @@ private:
     void TabDownload(TabId id, std::shared_ptr<DownloadRequest> request) override;
     void TabVisited(TabId id) override;
     void TabTitled(TabId id) override;
-    void TabNavigated(TabId id) override { DropPermissions(id); }
+    void TabNavigated(TabId id) override { DropPermissions(id, false); }
+    bool WatchesLogins(TabId id) override { const auto* t = model_.Find(id); return t && t->mode == SecurityMode::Normal && store_->settings().save_passwords; }
+    void TabLogin(TabId id, LoginEvent login) override;
     void TabFullScreen(TabId id, bool on) override;
     void TabFindResult(TabId id, int matches, int active) override;
     void TabBrowserProcessGone(TabId id) override;
@@ -152,6 +168,9 @@ private:
     std::shared_ptr<Mailbox> mailbox_ = std::make_shared<Mailbox>();
     std::unique_ptr<Privacy> privacy_;
     std::unique_ptr<TorService> tor_;
+    std::unique_ptr<Passwords> passwords_;
+    std::optional<LoginEvent> pending_login_;  // waits for the vault to open
+    ULONGLONG pending_until_ = 0;
     std::map<const WebEnvironment*, std::weak_ptr<TorService::Circuit>> circuits_;
     ULONGLONG dns_asked_ = 0;
     std::unique_ptr<DownloadManager> downloads_;

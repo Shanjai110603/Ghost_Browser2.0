@@ -57,6 +57,18 @@ const std::unordered_map<std::string_view, Command>& Names() {
         {"updateLists", Command::UpdateLists},
         {"restartTor", Command::RestartTor},
         {"newIdentity", Command::NewIdentity},
+        {"loadPasswords", Command::LoadPasswords},
+        {"setVaultLock", Command::SetVaultLock},
+        {"unlockVault", Command::UnlockVault},
+        {"lockVault", Command::LockVault},
+        {"deleteVault", Command::DeleteVault},
+        {"savePassword", Command::SavePassword},
+        {"removePassword", Command::RemovePassword},
+        {"showPassword", Command::ShowPassword},
+        {"copyPassword", Command::CopyPassword},
+        {"fillPassword", Command::FillPassword},
+        {"generatePassword", Command::GeneratePassword},
+        {"fillNewPassword", Command::FillNewPassword},
     };
     return names;
 }
@@ -171,6 +183,9 @@ std::optional<UiMessage> ParseUiMessage(std::string_view text) {
             if (!ReadText(doc, "text", msg.text) || !ReadText(doc, "name", msg.name)) return std::nullopt;
             [[fallthrough]];
         case Command::RemoveBookmark:
+        case Command::RemovePassword:
+        case Command::ShowPassword:
+        case Command::FillPassword:
             if (!ReadInt(doc, "request", 1, kMaxId, n)) return std::nullopt;
             msg.request = static_cast<uint32_t>(n);
             break;
@@ -180,6 +195,25 @@ std::optional<UiMessage> ParseUiMessage(std::string_view text) {
             break;
         case Command::SetSetting:
             if (!ReadText(doc, "name", msg.name) || !ReadText(doc, "text", msg.text)) return std::nullopt;
+            break;
+        case Command::SetVaultLock:
+        case Command::UnlockVault:
+            if (!ReadText(doc, "secret", msg.secret)) return std::nullopt;  // empty for Windows
+            break;
+        case Command::FillNewPassword:
+            if (!ReadText(doc, "secret", msg.secret) || msg.secret.empty()) return std::nullopt;
+            break;
+        case Command::CopyPassword:  // a saved one, or one that was just generated
+            if (!ReadInt(doc, "request", 0, kMaxId, n) || !ReadText(doc, "secret", msg.secret)) return std::nullopt;
+            msg.request = static_cast<uint32_t>(n);
+            break;
+        case Command::SavePassword:
+            if (!ReadInt(doc, "request", 0, kMaxId, n) || !ReadText(doc, "text", msg.text) || !ReadText(doc, "name", msg.name) || !ReadText(doc, "secret", msg.secret)) return std::nullopt;
+            msg.request = static_cast<uint32_t>(n);
+            break;
+        case Command::GeneratePassword:
+            if (!ReadInt(doc, "index", 8, 128, n) || !ReadBool(doc, "allow", msg.allow)) return std::nullopt;
+            msg.index = static_cast<int>(n);
             break;
         case Command::SetProtection:
             // The site is named, so a click can't hit a page that just changed.
@@ -279,6 +313,8 @@ std::string SerializeUiState(const UiState& state) {
             {"blocked", t.blocked},
         });
     }
+    json matches = json::array();
+    for (const auto& m : state.passwords.matches) matches.push_back({{"id", m.id}, {"username", m.username}});
     json doc = {{"type", "state"},
                 {"tabs", tabs},
                 {"active", state.model->active_id()},
@@ -286,6 +322,7 @@ std::string SerializeUiState(const UiState& state) {
                 {"find", {{"matches", state.find_matches}, {"active", state.find_active}}},
                 {"protection", {{"site", state.protection_site}, {"on", state.protection_on}}},
                 {"tor", {{"state", std::string(TorStateName(state.tor.state))}, {"progress", state.tor.progress}, {"summary", state.tor.summary}, {"problem", state.tor.problem}}},
+                {"passwords", {{"usable", state.passwords.usable}, {"busy", state.passwords.busy}, {"usesPassword", state.passwords.uses_password}, {"waiting", state.passwords.waiting}, {"state", state.passwords.state}, {"matches", matches}}},
                 {"bookmarked", state.bookmarked},
                 {"downloads", {{"active", state.downloads_active}, {"percent", state.downloads_percent}}}};
     if (state.permission)

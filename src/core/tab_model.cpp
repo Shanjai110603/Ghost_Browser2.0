@@ -28,12 +28,13 @@ std::string_view PageKindName(PageKind k) {
         case PageKind::Bookmarks: return "bookmarks";
         case PageKind::Downloads: return "downloads";
         case PageKind::Settings: return "settings";
+        case PageKind::Passwords: return "passwords";
     }
     return "web";
 }
 
 std::optional<PageKind> ParseBuiltInPage(std::string_view name) {
-    for (const auto k : {PageKind::History, PageKind::Bookmarks, PageKind::Downloads, PageKind::Settings})
+    for (const auto k : {PageKind::History, PageKind::Bookmarks, PageKind::Downloads, PageKind::Settings, PageKind::Passwords})
         if (PageKindName(k) == name) return k;
     return std::nullopt;
 }

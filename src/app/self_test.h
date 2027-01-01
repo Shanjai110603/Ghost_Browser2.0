@@ -43,6 +43,7 @@ private:
     TabId Newest() const;
     void Script(TabId id, const wchar_t* code);
     void ScriptAsUser(TabId id, const wchar_t* code);
+    void Type(TabId id, const wchar_t* method, const wchar_t* parameters);
     std::filesystem::path FolderOf(TabId id);
     std::string Describe() const;
 

@@ -15,6 +15,8 @@ Describes the code as it is now. Planned features are in the README and give no 
 | A website learns your local address through WebRTC | Chromium only offers the address used for the internet. | Your public IP address is visible anyway. |
 | Websites and your network link your visits to your IP address | Tor tabs reach the internet only through Tor. | See "Tor tabs" below. |
 | Someone looks at your PC later | Stealth, Isolated and Tor tabs are never written to history, bookmarks, the download list or the saved session. The storage code itself refuses them. Deleted history is overwritten in the database file. | See below. |
+| Someone copies your saved passwords | They are encrypted as a whole, including sites and user names. | See "Saved passwords" below. |
+| A fake site asks for your password | The vault offers a login only on the exact address it was saved for, over https, and fills it in only when you click. | You can still copy and paste it yourself. |
 | Another program sends the browser a command | Only complete http and https addresses are accepted. | Software running as you can read the browser's files and memory. |
 | A downloaded file attacks your PC | File types that can run programs need a confirmation before saving and again before opening. Windows still does its own checks. | Ordinary documents and archives can be harmful too. |
 | An imported bookmark file carries a script | Only http and https addresses are imported. | |
@@ -50,6 +52,23 @@ Each Tor tab has its own browser process, its own deleted-on-close folder and it
 - Tor keeps running until you close the browser.
 - Updates to Tor come only with a new version of Ghost Browser.
 
+## Saved passwords
+A random key encrypts the vault with AES-256-GCM. You choose what protects that key:
+
+- **Master password.** Turned into a key with Argon2id (128 MiB, 3 passes), so guessing is slow. A weak password can still be guessed by someone who has the file. Nobody can recover a forgotten one.
+- **Windows account.** Windows encrypts the key for your account. This protects a stolen disk, if your Windows password is strong, but not against programs running as you.
+
+What else to know:
+
+- The vault locks when the PC isn't used for 15 minutes (you can change this), when Windows is locked or sleeps, and when the browser closes.
+- While it is open, a harmful program running as you can read passwords from memory. They are erased from the vault's memory when it locks, but copies in the toolbar page, in the website and in Windows may remain for a while.
+- A filled-in password belongs to the website. Scripts on that page, including ones it loads from others, can read it.
+- The browser watches sign-in forms only in Normal tabs, from a script area that websites can't see. It notices only what you type. Turning off "Offer to save passwords" stops this for pages opened afterwards.
+- Stealth and Isolated tabs can fill in logins but never offer to save them. Tor tabs do neither.
+- Sign-in boxes inside frames aren't supported, such as some banks and "Sign in with" windows embedded in a page.
+- A copied password is removed from the clipboard after 30 seconds and kept out of Windows clipboard history. Other programs can read it until then.
+- There is no copy anywhere else. If the file is lost, so are the passwords. Changing the lock doesn't affect old copies of the file, such as backups.
+
 ## Encrypted DNS
 WebView2 connects through a small proxy inside the browser, reachable only from your PC. It looks names up over HTTPS and passes the traffic on without reading it.
 
@@ -76,6 +95,7 @@ In `%LOCALAPPDATA%\GhostBrowser`:
 |---|---|
 | `profile` | Cookies, cache and site data of Normal tabs |
 | `ghost.db` | History, bookmarks, the download list of Normal tabs, sites where you turned protection off in a Normal tab, and settings. Not encrypted. |
+| `vault.dat` | Saved passwords, encrypted |
 | `session.json` | Addresses and titles of open Normal tabs |
 | `lists` | Downloaded filter lists |
 | `isolated` | Folders of open Isolated and Tor tabs |

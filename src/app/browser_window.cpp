@@ -2,6 +2,7 @@
 
 #include <dwmapi.h>
 #include <shlwapi.h>
+#include <wtsapi32.h>
 
 #include <algorithm>
 #include <cmath>
@@ -33,7 +34,7 @@ bool IsUiUrl(const std::wstring& url) { return url.starts_with(kUiOrigin); }
 enum MenuItem : UINT {
     kMenuNewTab = 1, kMenuStealth, kMenuIsolated, kMenuReopen, kMenuFind, kMenuPrint, kMenuZoomIn, kMenuZoomOut,
     kMenuFullScreen, kMenuDevTools, kMenuQuit, kMenuReload, kMenuDuplicate, kMenuMute, kMenuClose, kMenuCloseOthers,
-    kMenuHistory, kMenuBookmarks, kMenuDownloads, kMenuSettings, kMenuTor, kMenuIdentity, kMenuCircuit,
+    kMenuHistory, kMenuBookmarks, kMenuDownloads, kMenuSettings, kMenuPasswords, kMenuTor, kMenuIdentity, kMenuCircuit,
 };
 
 UINT Popup(HWND hwnd, HMENU menu, POINT at, UINT align) {
@@ -58,6 +59,7 @@ BrowserWindow::BrowserWindow(HINSTANCE instance) : instance_(instance), janitor_
     };
     privacy_ = std::make_unique<Privacy>(*store_, post, [this] { AskForNormalDns(); });
     tor_ = std::make_unique<TorService>(post, [this] { TorChanged(); });
+    passwords_ = std::make_unique<Passwords>(post, [this] { PasswordsChanged(); });
     main_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"profile", privacy_->browser_arguments());
     ui_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"ui", L"");
     downloads_ = std::make_unique<DownloadManager>(*store_, [this] { DownloadsChanged(); }, [this](TabId id) { ReleaseDrainedTab(id); });
@@ -98,6 +100,7 @@ bool BrowserWindow::Create(int show) {
         mailbox_->window = hwnd_;
     }
     SetTimer(hwnd_, kJanitorTimer, 1000, nullptr);
+    WTSRegisterSessionNotification(hwnd_, NOTIFY_FOR_THIS_SESSION);
     CreateToolbar();
     return true;
 }
@@ -196,6 +199,7 @@ LRESULT BrowserWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
                 SaveSession();
             } else if (wp == kJanitorTimer) {
                 janitor_->Work();
+                PasswordTick();
             } else if (wp == kListTimer) {
                 SetTimer(hwnd_, kListTimer, 60 * 60 * 1000, nullptr);
                 privacy_->UpdateListsIfOld();
@@ -206,6 +210,12 @@ LRESULT BrowserWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
                 ScheduleUpdate();
             }
             return 0;
+        case WM_WTSSESSION_CHANGE:
+            if (wp == WTS_SESSION_LOCK || wp == WTS_SESSION_LOGOFF) passwords_->Lock();
+            return 0;
+        case WM_POWERBROADCAST:
+            if (wp == PBT_APMSUSPEND) passwords_->Lock();
+            return TRUE;
         case WM_ENDSESSION:
             if (wp) SaveSession();
             return 0;
@@ -242,6 +252,10 @@ void BrowserWindow::Shutdown() {
     }
     for (auto& request : permissions_) request.Answer(false);
     permissions_.clear();
+    WTSUnRegisterSessionNotification(hwnd_);
+    ForgetPending();
+    passwords_->Lock();
+    passwords_->ClearClipboard();
     downloads_->CancelAll();
     draining_.clear();
     tor_->Stop();
@@ -416,6 +430,7 @@ void BrowserWindow::Update() {
         state.protection_on = privacy_->IsProtected(tab->mode, site_host);
     }
     state.tor = tor_->status();
+    state.passwords = PasswordUiState();
     state.downloads_active = downloads_->running();
     state.downloads_percent = downloads_->percent();
     SendToToolbar(SerializeUiState(state));
@@ -458,7 +473,7 @@ void BrowserWindow::Layout() {
 // ── Commands ─────────────────────────────────────────────────
 
 void BrowserWindow::Execute(const UiMessage& m) {
-    if (closing_ || ExecutePageCommand(m)) return;
+    if (closing_ || ExecutePageCommand(m) || ExecutePasswordCommand(m)) return;
     Tab* tab = FindTab(m.tab ? m.tab : model_.active_id());
     switch (m.command) {
         case Command::Ready:
@@ -573,6 +588,7 @@ void BrowserWindow::ShowMainMenu() {
     AppendMenuW(menu, MF_STRING, kMenuHistory, L"History\tCtrl+H");
     AppendMenuW(menu, MF_STRING, kMenuBookmarks, L"Bookmarks\tCtrl+Shift+O");
     AppendMenuW(menu, MF_STRING, kMenuDownloads, L"Downloads\tCtrl+J");
+    AppendMenuW(menu, MF_STRING, kMenuPasswords, L"Passwords");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | page, kMenuZoomIn, L"Zoom in\tCtrl++");
     AppendMenuW(menu, MF_STRING | page, kMenuZoomOut, L"Zoom out\tCtrl+-");
@@ -616,6 +632,7 @@ void BrowserWindow::ShowMainMenu() {
         case kMenuHistory: OpenPage(PageKind::History); break;
         case kMenuBookmarks: OpenPage(PageKind::Bookmarks); break;
         case kMenuDownloads: OpenPage(PageKind::Downloads); break;
+        case kMenuPasswords: OpenPage(PageKind::Passwords); break;
         case kMenuSettings: OpenPage(PageKind::Settings); break;
         default: break;
     }
@@ -700,7 +717,7 @@ TabId BrowserWindow::OpenTab(SecurityMode mode, const std::string& target, bool 
 
 void BrowserWindow::CloseTab(TabId id) {
     if (!model_.Find(id)) return;
-    DropPermissions(id);
+    DropPermissions(id, true);
     const bool was_active = model_.active_id() == id;
     const bool was_stealth = model_.Find(id)->mode == SecurityMode::Stealth;
     model_.Close(id);
@@ -748,9 +765,9 @@ void BrowserWindow::SaveSession() {
     else Log("The session could not be saved");
 }
 
-void BrowserWindow::DropPermissions(TabId id) {
-    std::erase_if(permissions_, [id](PermissionRequest& request) {
-        if (request.tab != id) return false;
+void BrowserWindow::DropPermissions(TabId id, bool all) {
+    std::erase_if(permissions_, [id, all](PermissionRequest& request) {
+        if (request.tab != id || (!all && request.expires)) return false;
         request.Answer(false);
         return true;
     });
@@ -816,7 +833,7 @@ void BrowserWindow::DropTorPages() {
         auto* tab = FindTab(t.id);
         if (t.mode != SecurityMode::Tor || !tab || t.page == PageKind::NewTab) continue;
         if (t.id == model_.active_id() && page_full_screen_) TabFullScreen(t.id, false);
-        DropPermissions(t.id);
+        DropPermissions(t.id, true);
         downloads_->Abandon(t.id);
         tab->Reset();
         auto* state = model_.Find(t.id);

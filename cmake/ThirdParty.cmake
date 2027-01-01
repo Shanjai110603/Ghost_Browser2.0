@@ -33,6 +33,22 @@ ghost_fetch(https://raw.githubusercontent.com/doctest/doctest/v2.4.12/doctest/do
     94029a7d32da24a56249658147dbd2b33ff0b9ed665295cbbaf19aafff5b0ced
     "${GHOST_DEPS}/include/doctest.h")
 
+# Argon2id. BSD-2-Clause or CC0, https://monocypher.org
+set(MONOCYPHER_DIR "${GHOST_DEPS}/monocypher-4.0.3")
+foreach(file "monocypher.c f1f838cdd483bdebe0df0ff5c5ed60535e496f769c6a2f933ac4c0b114207123" "monocypher.h fcaf6ed771358bb4f40fba016f6518ae86ec02b1b877d2cc35ad92d3a26fd7b3")
+    string(REPLACE " " ";" file "${file}")
+    list(GET file 0 name)
+    list(GET file 1 hash)
+    ghost_fetch("https://raw.githubusercontent.com/LoupVaillant/Monocypher/4.0.3/src/${name}" ${hash} "${MONOCYPHER_DIR}/${name}")
+endforeach()
+add_library(monocypher STATIC "${MONOCYPHER_DIR}/monocypher.c")
+target_include_directories(monocypher SYSTEM PUBLIC "${MONOCYPHER_DIR}")
+if(MSVC)
+    target_compile_options(monocypher PRIVATE /w /sdl-)
+else()
+    target_compile_options(monocypher PRIVATE -O2)  # bearable in test builds too
+endif()
+
 # SQLite's own single-file source, as shipped in the better-sqlite3 package.
 # Only these two files are used.
 set(SQLITE_DIR "${GHOST_DEPS}/sqlite-3.54.1")

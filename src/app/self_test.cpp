@@ -46,6 +46,9 @@ void SelfTest::ScriptAsUser(TabId id, const wchar_t* code) {
     const auto parameters = std::wstring(L"{\"userGesture\":true,\"expression\":\"") + code + L"\"}";
     if (auto* tab = window_.FindTab(id); tab && tab->webview()) tab->webview()->CallDevToolsProtocolMethod(L"Runtime.evaluate", parameters.c_str(), nullptr);
 }
+void SelfTest::Type(TabId id, const wchar_t* method, const wchar_t* parameters) {
+    if (auto* tab = window_.FindTab(id); tab && tab->webview()) tab->webview()->CallDevToolsProtocolMethod(method, parameters, nullptr);
+}
 fs::path SelfTest::FolderOf(TabId id) {
     auto* tab = window_.FindTab(id);
     return tab ? tab->environment()->folder() : fs::path();
@@ -60,6 +63,9 @@ void SelfTest::AddSteps() {
     const auto title_is = [this](TabId id, const char* title) { auto* s = state(id); return s && s->title == title; };
     const auto open = [this](SecurityMode mode, const char* url) { return window_.OpenTab(mode, url, true); };
     constexpr auto kShowCookie = L"document.title = 'cookie=' + document.cookie";
+
+    // A form that goes away when it is sent, as in many web apps.
+    constexpr auto kSignIn = L"document.body.innerHTML = '<form><input name=user value=ghost><input type=password><button>Go</button></form>'; document.forms[0].onsubmit = () => { document.forms[0].remove(); return false; }; document.querySelector('[type=password]').focus()";
 
     steps_ = {
         {"toolbar starts", [] {}, [this] { return window_.ui_ready_; }, 60000},
@@ -193,14 +199,57 @@ void SelfTest::AddSteps() {
             }
             return !window_.permissions_.empty() && window_.permissions_.front().prompt.kind == "riskyDownload" && !fs::exists(window_.download_folder_ / L"ghost-test.bat", ec);
         }},
-        {"discarded download leaves no file", [this] { window_.DropPermissions(first_); }, [this] {
+        {"discarded download leaves no file", [this] { window_.DropPermissions(first_, true); }, [this] {
             std::error_code ec;
             return !fs::exists(window_.download_folder_ / L"ghost-test.bat", ec) && window_.downloads_->List().size() == 1;
         }, 2000, true},
-        {"built-in pages open", [this] { for (const auto p : {PageKind::History, PageKind::Bookmarks, PageKind::Downloads, PageKind::Settings}) window_.OpenPage(p); }, [this] {
+        {"built-in pages open", [this] { for (const auto p : {PageKind::History, PageKind::Bookmarks, PageKind::Downloads, PageKind::Passwords, PageKind::Settings}) window_.OpenPage(p); }, [this] {
             auto* s = window_.model_.Active();
             return s && s->page == PageKind::Settings;
         }},
+        {"Windows locks and unlocks the passwords", [this] { window_.passwords_->SetLock("", [](bool) {}); window_.passwords_->Lock(); window_.passwords_->Unlock("", [](bool) {}); }, [this] { return window_.passwords_->open() && !window_.passwords_->vault().uses_password(); }},
+        {"signing in offers to save the password", [=, this] {
+            window_.ActivateTab(first_);
+            Script(first_, kSignIn);
+            Type(first_, L"Input.insertText", L"{\"text\":\"ghost-secret\"}");
+            Type(first_, L"Input.dispatchKeyEvent", L"{\"type\":\"keyDown\",\"key\":\"Enter\",\"code\":\"Enter\",\"windowsVirtualKeyCode\":13,\"text\":\"\\r\"}");
+        }, [this] {
+            auto& asks = window_.permissions_;
+            const auto it = std::find_if(asks.begin(), asks.end(), [](const auto& a) { return a.prompt.kind == "savePassword"; });
+            if (it == asks.end()) return false;
+            auto ask = std::move(*it);
+            asks.erase(it);
+            ask.Answer(true);
+            return true;
+        }},
+        {"the password is saved, and not readable in the file", [] {}, [this] {
+            const auto* login = window_.passwords_->vault().Find("https://example.com", "ghost");
+            const auto file = ReadWholeFile(DataFolder() / L"vault.dat");
+            return login && login->password == "ghost-secret" && !file.empty() && file.find("example") == std::string::npos && file.find("ghost-secret") == std::string::npos;
+        }},
+        {"a saved login is filled in", [=, this] {
+            Script(first_, kSignIn);
+            UiMessage m;
+            m.command = Command::FillPassword;
+            if (const auto* login = window_.passwords_->vault().Find("https://example.com", "ghost")) m.request = login->id;
+            window_.ExecutePasswordCommand(m);
+        }, [=, this] {
+            Script(first_, L"document.title = 'filled ' + [...document.querySelectorAll('input')].map(e => e.value)");
+            return title_is(first_, "filled ghost,ghost-secret");
+        }},
+        {"another website gets nothing", [this] {
+            count_ = 0;
+            if (auto* tab = window_.FindTab(first_)) tab->RunLogin("fill", "https://www.iana.org", "ghost", "wrong-site", [this](const std::string& result) { count_ = result == "moved" ? 1 : 2; });
+        }, [this] { return count_ == 1; }},
+        {"a master password locks the passwords", [this] {
+            count_ = 0;
+            window_.passwords_->SetLock("four random words", [this](bool ok) {
+                window_.passwords_->Lock();
+                if (ok) window_.Post([this] { window_.passwords_->Unlock("wrong", [this](bool opened) {
+                    if (!opened) window_.Post([this] { window_.passwords_->Unlock("four random words", [this](bool again) { count_ = again ? 1 : 2; }); });
+                }); });
+            });
+        }, [this] { return count_ == 1 && window_.passwords_->open() && window_.passwords_->vault().logins().size() == 1; }, 30000},
         {"clearing data removes history and cookies", [this] { window_.ClearData(0, kClearHistory | kClearSiteData); second_ = 0; }, [=, this] {
             if (!second_ && GetTickCount64() - started_ > 3000) second_ = open(SecurityMode::Normal, kSite);
             if (second_ && loaded(second_)) Script(second_, kShowCookie);

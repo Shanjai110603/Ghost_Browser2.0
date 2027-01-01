@@ -4,8 +4,10 @@
 #include <utility>
 #include <vector>
 
+#include "app/ui_files.h"
 #include "app/win_util.h"
 #include "core/url.h"
+#include "vault/vault.h"
 
 namespace ghost::app {
 namespace {
@@ -72,6 +74,10 @@ Tab::~Tab() {
 
 void Tab::Reset() {
     security_events_.reset();
+    login_events_.reset();
+    Wipe(attempt_.password);
+    attempted_ = 0;
+    world_ = -1;
     webview_.reset();
     pending_url_.clear();
     find_listening_ = false;
@@ -130,6 +136,7 @@ void Tab::Setup(ICoreWebView2Controller* controller) {
     ListenToNavigation();
     ListenToRequests();
     ListenToSecurity();
+    ListenToLogins();
     // No page may load before the script is in place.
     HideTimeZone([this] { RefreshScript([this] { Begin(); }); });
 }
@@ -324,7 +331,10 @@ void Tab::ListenToNavigation() {
         }
         BOOL success = FALSE;
         args->get_IsSuccess(&success);
-        if (success) host_.TabVisited(id_);
+        if (success) {
+            host_.TabVisited(id_);
+            LoginLeft();
+        }
         host_.TabChanged(id_);
     })), &token);
 }
@@ -412,6 +422,76 @@ void Tab::ListenToSecurity() {
         host_.TabChanged(id_);
     })), &token);
     webview_->CallDevToolsProtocolMethod(L"Security.enable", L"{}", nullptr);
+}
+
+// ── Sign-in forms ────────────────────────────────────────────
+
+void Tab::Command(const wchar_t* method, const std::string& parameters, std::function<void(std::string)> done) {
+    if (!webview_) return;
+    webview_->CallDevToolsProtocolMethod(method, ToWide(parameters).c_str(), GHOST_CALLBACK(ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, Guard([done = std::move(done)](HRESULT hr, LPCWSTR reply) {
+        done(SUCCEEDED(hr) && reply ? ToUtf8(reply) : std::string());
+    })));
+}
+
+// Our own script world in the page shown now. Websites can't look into it.
+void Tab::OpenWorld(std::function<void(int64_t)> then) {
+    Command(L"Page.getFrameTree", "{}", [this, then = std::move(then)](const std::string& tree) {
+        const auto request = IsolatedWorldRequest(tree);
+        if (request.empty()) return then(-1);
+        Command(L"Page.createIsolatedWorld", request, [then](const std::string& reply) { then(ParseWorld(reply).value_or(-1)); });
+    });
+}
+
+static std::string LoginScript() {
+    for (size_t i = 0; i < kUiFileCount; ++i)
+        if (std::string_view(kUiFiles[i].name) == "inject/login.js") return "(" + std::string(reinterpret_cast<const char*>(kUiFiles[i].data), kUiFiles[i].size) + ")";
+    return {};
+}
+
+void Tab::WatchLogins() {
+    const auto* state = host_.StateOf(id_);
+    const auto origin = state && host_.WatchesLogins(id_) ? LoginOrigin(page_url_) : std::string();
+    if (origin.empty()) return;
+    OpenWorld([this, origin](int64_t world) {
+        if (world < 0) return;
+        world_ = world;
+        Command(L"Runtime.addBinding", BindingRequest(world), [this, world, origin](const std::string&) {
+            Command(L"Runtime.callFunctionOn", CallRequest(world, LoginScript(), {"watch", origin}), [](const std::string&) {});
+        });
+    });
+}
+
+void Tab::ListenToLogins() {
+    EventRegistrationToken token{};
+    if (const auto view2 = GHOST_QUERY(ICoreWebView2_2, webview_.get()))
+        view2->add_DOMContentLoaded(GHOST_CALLBACK(ICoreWebView2DOMContentLoadedEventHandler, Guard([this](ICoreWebView2*, ICoreWebView2DOMContentLoadedEventArgs*) { WatchLogins(); })), &token);
+    webview_->GetDevToolsProtocolEventReceiver(L"Runtime.bindingCalled", login_events_.put());
+    if (!login_events_) return;
+    login_events_->add_DevToolsProtocolEventReceived(GHOST_CALLBACK(ICoreWebView2DevToolsProtocolEventReceivedEventHandler, Guard([this](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* args) {
+        CoString json;
+        args->get_ParameterObjectAsJson(json.put());
+        auto event = ParseLoginEvent(ToUtf8(json.str()), world_);
+        if (!event) return;
+        if (event->done) return LoginLeft();
+        attempt_ = std::move(*event);
+        attempted_ = GetTickCount64();
+    })), &token);
+}
+
+// The form is gone or another page has loaded, so signing in probably worked.
+void Tab::LoginLeft() {
+    if (!attempted_) return;
+    const bool recent = GetTickCount64() - attempted_ < 30000;
+    attempted_ = 0;
+    auto login = std::exchange(attempt_, {});
+    if (recent) host_.TabLogin(id_, std::move(login));
+}
+
+void Tab::RunLogin(const std::string& action, const std::string& origin, const std::string& username, const std::string& password, std::function<void(std::string)> done) {
+    OpenWorld([this, arguments = std::vector<std::string>{action, origin, username, password}, done = std::move(done)](int64_t world) {
+        if (world < 0) return done("");
+        Command(L"Runtime.callFunctionOn", CallRequest(world, LoginScript(), arguments), [done](const std::string& reply) { done(ParseCallResult(reply)); });
+    });
 }
 
 void Tab::LoadFavicon() {

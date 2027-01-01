@@ -26,6 +26,8 @@ enum class Command {
     LoadSettings, SetSetting,
     SetProtection, UpdateLists,
     RestartTor, NewIdentity,
+    LoadPasswords, SetVaultLock, UnlockVault, LockVault, DeleteVault,
+    SavePassword, RemovePassword, ShowPassword, CopyPassword, FillPassword, GeneratePassword, FillNewPassword,
 };
 
 // What ClearData removes. Combined as bits.
@@ -45,6 +47,7 @@ struct UiMessage {
     SecurityMode mode = SecurityMode::Normal;
     std::string text;
     std::string name;
+    std::string secret{};  // a password; never logged
 };
 
 // Strict parser for messages from the toolbar page. Unknown commands, wrong
@@ -65,6 +68,16 @@ struct PermissionPrompt {
     std::string detail{};  // file name for downloads
 };
 
+struct PasswordState {
+    bool usable = false;  // on the page in front
+    bool busy = false;
+    bool uses_password = false;
+    bool waiting = false;  // a login is saved once the vault opens
+    std::string state = "none";  // or "locked", "open", "damaged"
+    struct Match { uint32_t id; std::string username; };
+    std::vector<Match> matches{};
+};
+
 struct UiState {
     const TabModel* model = nullptr;
     std::optional<PermissionPrompt> permission;
@@ -73,6 +86,7 @@ struct UiState {
     std::string protection_site{};  // empty when the active tab shows no website
     bool protection_on = true;
     TorStatus tor{};
+    PasswordState passwords{};
     bool bookmarked = false;  // the active tab's address
     int downloads_active = 0;
     int downloads_percent = -1;  // -1 when unknown

@@ -24,12 +24,12 @@ const MODES = {
   tor: ['Tor tab', 'Websites see the address of a Tor server instead of yours. This is not Tor Browser: sites can still recognise your browser by its fingerprint. If being identified would put you in danger, use Tor Browser.'],
 };
 const MODE_LABELS = { stealth: 'Stealth', isolated: 'Isolated', tor: 'Tor' };
-const PAGES = { history: 'History', bookmarks: 'Bookmarks', downloads: 'Downloads', settings: 'Settings' };
+const PAGES = { history: 'History', bookmarks: 'Bookmarks', downloads: 'Downloads', settings: 'Settings', passwords: 'Passwords' };
 const builtIn = tab => tab.page === 'newtab' || tab.page in PAGES;
 const RELOAD_ICON = $('reload-path').getAttribute('d');
 const STOP_ICON = 'm4 4 8 8M12 4l-8 8';
 
-let state = { tabs: [], active: 0, permission: null, protection: { site: '', on: true }, find: { matches: 0, active: 0 }, tor: { state: 'off', progress: 0, summary: '', problem: '' }, bookmarked: false, downloads: { active: 0, percent: -1 } };
+let state = { tabs: [], active: 0, permission: null, protection: { site: '', on: true }, find: { matches: 0, active: 0 }, tor: { state: 'off', progress: 0, summary: '', problem: '' }, passwords: { usable: false, busy: false, usesPassword: false, waiting: false, state: 'none', matches: [] }, bookmarked: false, downloads: { active: 0, percent: -1 } };
 let editing = false;      // the user changed the address text
 let shownTab = 0;
 let shownPage = '';
@@ -148,6 +148,10 @@ function renderToolbar(tab) {
   $('shield-toggle').textContent = on ? 'Turn off and reload' : 'Turn on and reload';
   $('shield-toggle').className = on ? 'outline' : 'primary';
   if (!site && !$('shield-panel').hidden) showShield(false);
+  $('key').hidden = !state.passwords.usable;
+  $('key').classList.toggle('found', state.passwords.matches.length > 0);
+  if (!$('key-panel').hidden) renderKey();
+  if (!state.passwords.usable && !state.passwords.waiting) showKey(false);
   $('star').hidden = !canBookmark;
   $('star').setAttribute('aria-pressed', state.bookmarked);
   $('star').title = state.bookmarked ? 'Remove bookmark (Ctrl+D)' : 'Bookmark this page (Ctrl+D)';
@@ -175,6 +179,7 @@ function renderToolbar(tab) {
   $('zoom').textContent = `${tab.zoom}%`;
 }
 
+let shownVault = '';
 function renderPage(tab) {
   const wasHidden = $('newtab').hidden;
   // A Tor tab shows how far Tor is until it can be used.
@@ -189,6 +194,9 @@ function renderPage(tab) {
   if (wasHidden) $('search').value = '';
   const key = `${tab.id} ${tab.page}`;
   if (key !== shownPage) { shownPage = key; loadPage(tab); }
+  // The list follows at once when the vault opens or locks.
+  const vault = JSON.stringify([tab.page === 'passwords', state.passwords.state, state.passwords.busy, state.passwords.usesPassword]);
+  if (vault !== shownVault) { shownVault = vault; vaultChanged(); }
 }
 
 function renderTor() {
@@ -207,14 +215,16 @@ function renderBars() {
   const ask = state.permission;
   $('permission').hidden = !ask;
   if (ask) {
-    const risky = ask.kind === 'riskyDownload', dns = ask.kind === 'dns';
-    $('permission-text').textContent = dns
+    const risky = ask.kind === 'riskyDownload', dns = ask.kind === 'dns', update = ask.kind === 'updatePassword', save = update || ask.kind === 'savePassword';
+    $('permission-text').textContent = save
+      ? `${update ? 'Update' : 'Save'} the password ${ask.detail ? `for “${ask.detail}” ` : ''}on ${ask.origin}?`
+      : dns
       ? 'Encrypted DNS can’t be reached, so websites won’t open. Use normal DNS until you restart the browser? Your network will then see which sites you look up.'
       : risky
       ? `“${ask.detail}” from ${ask.origin || 'this page'} can run programs on your PC. Keep it only if you trust where it came from.`
       : `${ask.origin || 'This page'} wants to ${PERMISSIONS[ask.kind] ?? 'use a restricted feature'}.`;
-    $('permission-allow').textContent = dns ? 'Use normal DNS' : risky ? 'Keep' : 'Allow once';
-    $('permission-deny').textContent = dns ? 'Not now' : risky ? 'Discard' : 'Block';
+    $('permission-allow').textContent = update ? 'Update' : save ? 'Save' : dns ? 'Use normal DNS' : risky ? 'Keep' : 'Allow once';
+    $('permission-deny').textContent = dns || save ? 'Not now' : risky ? 'Discard' : 'Block';
   }
   const { matches, active: at } = state.find;
   $('find-count').textContent = !$('find-text').value ? '' : matches > 0 ? `${at} of ${matches}` : 'No matches';
@@ -244,11 +254,13 @@ function closeFind() {
 host.addEventListener('message', ({ data }) => {
   switch (data.type) {
     case 'state':
-      if (data.active !== state.active) { state = data; closeFind(); showShield(false); } else state = data;
+      if (data.active !== state.active) { state = data; closeFind(); showShield(false); showKey(false); } else state = data;
       render();
       break;
     case 'focusAddress': $('address').focus(); $('address').select(); break;
     case 'openFind': openFind(); break;
+    case 'openKey': showKey(true); break;
+    case 'wrongPassword': keyError(data.text); break;
     case 'suggestions': showSuggestions(data); break;
     default: pageMessage(data);
   }
@@ -261,6 +273,9 @@ const clicks = {
   forward: () => send('forward'),
   reload: () => send(active()?.loading ? 'stop' : 'reload'),
   star: () => send('toggleBookmark'),
+  key: () => showKey($('key-panel').hidden),
+  'key-generate': () => { wanted = 'page'; send('generatePassword', { index: 20, allow: true }); },
+  'key-manage': () => { showKey(false); send('openPage', { name: 'passwords' }); },
   shield: () => showShield($('shield-panel').hidden),
   'shield-settings': () => { showShield(false); send('openPage', { name: 'settings' }); },
   'shield-toggle': () => { send('setProtection', { text: state.protection.site, allow: !state.protection.on }); showShield(false); },
@@ -376,13 +391,61 @@ function showShield(open) {
   if (open) { closeSuggestions(); $('shield-toggle').focus(); }
   reportLayout();
 }
-addEventListener('blur', () => showShield(false));
-document.addEventListener('pointerdown', e => { if (!e.target.closest('#shield-panel, #shield')) showShield(false); });
+addEventListener('blur', () => { showShield(false); showKey(false); });
+document.addEventListener('pointerdown', e => { if (!e.target.closest('#shield-panel, #shield')) showShield(false); if (!e.target.closest('#key-panel, #key, #notice')) showKey(false); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('shield-panel').hidden) { showShield(false); send('focusPage'); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('key-panel').hidden) { showKey(false); send('focusPage'); } });
+
+// ── Passwords of the page in front ───────────────────────────
+let wanted = '';  // who asked for a generated password
+function renderKey() {
+  const { state: vault, usesPassword, busy, waiting, matches, usable } = state.passwords;
+  const open = vault === 'open';
+  $('key-text').textContent = busy ? 'Unlocking' : {
+    none: 'You have no saved passwords yet. Choose how to lock them first.',
+    locked: waiting ? 'Unlock your passwords to save this one.' : 'Your passwords are locked.',
+    damaged: 'The password file is damaged and can’t be opened.',
+    open: matches.length ? '' : 'No saved password for this site.',
+  }[vault];
+  $('key-text').hidden = !$('key-text').textContent;
+  $('key-unlock').hidden = vault !== 'locked' || busy;
+  $('key-master').hidden = !usesPassword;
+  $('key-generate').hidden = !usable;
+  $('key-manage').textContent = vault === 'none' ? 'Set up' : 'All passwords';
+  $('key-matches').replaceChildren(...(open ? matches : []).map(m => {
+    const row = Object.assign(document.createElement('div'), { className: 'item' });
+    const name = Object.assign(document.createElement('span'), { className: 'name', textContent: m.username || 'No user name' });
+    const act = (label, cmd, data) => {
+      const b = Object.assign(document.createElement('button'), { className: 'small outline', textContent: label });
+      b.setAttribute('aria-label', `${label} ${name.textContent}`);
+      b.addEventListener('click', () => { send(cmd, data); if (cmd === 'fillPassword') showKey(false); });
+      return b;
+    };
+    row.append(name, act('Fill in', 'fillPassword', { request: m.id }), act('Copy password', 'copyPassword', { request: m.id, secret: '' }));
+    return row;
+  }));
+  reportLayout();
+}
+function showKey(open) {
+  if ($('key-panel').hidden === !open) return;
+  $('key-panel').hidden = !open;
+  $('key').setAttribute('aria-expanded', open);
+  $('key-master').value = '';
+  if (open) { closeSuggestions(); showShield(false); renderKey(); ($('key-unlock').hidden || $('key-master').hidden ? $('key-panel').querySelector('button:not([hidden])') : $('key-master'))?.focus(); }
+  reportLayout();
+}
+function keyError(text) {
+  if ($('key-panel').hidden) return showNotice(text);
+  $('key-text').textContent = text;
+  $('key-text').hidden = false;
+  $('key-master').focus();
+  reportLayout();
+}
+$('key-unlock').addEventListener('submit', e => { e.preventDefault(); send('unlockVault', { secret: $('key-master').value }); $('key-master').value = ''; });
 
 // The browser places web pages below the toolbar, so it needs its height.
 function reportLayout() {
-  const overlay = Math.max(...['suggestions', 'shield-panel'].map(id => $(id).hidden ? 0 : Math.ceil($(id).getBoundingClientRect().height)));
+  const overlay = Math.max(...['suggestions', 'shield-panel', 'key-panel', 'notice'].map(id => $(id).hidden ? 0 : Math.ceil($(id).getBoundingClientRect().height)));
   send('layout', { height: Math.ceil($('chrome').getBoundingClientRect().height), overlay });
 }
 new ResizeObserver(reportLayout).observe($('chrome'));

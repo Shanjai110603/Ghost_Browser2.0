@@ -6,7 +6,7 @@ const { chromium } = require('playwright');
 
 const tab = (id, over = {}) => ({ id, mode: 'normal', page: 'web', url: `https://site${id}.test/`, host: `site${id}.test`, title: `Site ${id}`,
   favicon: '', security: 'secure', loading: false, canGoBack: false, canGoForward: false, audible: false, muted: false, zoom: 100, blocked: 0, ...over });
-const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permission: null, protection: { site: 'site1.test', on: true }, find: { matches: 0, active: 0 }, tor: { state: 'off', progress: 0, summary: '', problem: '' }, bookmarked: false, downloads: { active: 0, percent: -1 }, ...over });
+const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permission: null, protection: { site: 'site1.test', on: true }, find: { matches: 0, active: 0 }, tor: { state: 'off', progress: 0, summary: '', problem: '' }, passwords: { usable: true, busy: false, usesPassword: true, waiting: false, state: 'none', matches: [] }, bookmarked: false, downloads: { active: 0, percent: -1 }, ...over });
 
 (async () => {
   const browser = await chromium.launch();
@@ -181,7 +181,7 @@ const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permi
 
   // Settings
   const settings = { type: 'settings', version: 'Ghost Browser 2.0', engines: [{ id: 'duckduckgo', name: 'DuckDuckGo' }, { id: 'brave', name: 'Brave Search' }],
-    values: { search: 'brave', restoreTabs: true, saveHistory: false, askDownload: false, historyDays: '30', blockAds: true, fingerprint: true, dns: 'quad9', torBridge: 'none', torBridgeLines: '' },
+    values: { search: 'brave', restoreTabs: true, saveHistory: false, askDownload: false, historyDays: '30', blockAds: true, fingerprint: true, dns: 'quad9', torBridge: 'none', torBridgeLines: '', savePasswords: true, vaultLockMinutes: '15' },
     privacy: { listsUpdated: 0, rules: 137602, updating: false, dns: 'encrypted' } };
   await push(page, built('settings'));
   await push(page, settings);
@@ -227,6 +227,68 @@ const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permi
   await page.click('#new-tab');
   assert.deepEqual(await take(page, 'newTab'), [{ cmd: 'newTab', mode: 'tor' }], 'the + button stays in Tor');
 
+  // Passwords: the panel over a page
+  const vault = (over = {}) => ({ usable: true, busy: false, usesPassword: true, waiting: false, state: 'open', matches: [], ...over });
+  await push(page, state([tab(1)], 1, { passwords: vault({ state: 'locked' }) }));
+  await page.click('#key');
+  await page.fill('#key-master', 'secret words');
+  await page.press('#key-master', 'Enter');
+  assert.deepEqual(await take(page, 'unlockVault'), [{ cmd: 'unlockVault', secret: 'secret words' }]);
+  assert.equal(await page.inputValue('#key-master'), '');
+  await push(page, { type: 'wrongPassword', text: 'That password is not correct.' });
+  assert.equal(await page.innerText('#key-text'), 'That password is not correct.');
+  await push(page, state([tab(1)], 1, { passwords: vault({ matches: [{ id: 5, username: '<b>me</b>' }] }) }));
+  assert.equal(await page.innerText('#key-matches .name'), '<b>me</b>');
+  await page.evaluate(() => { window.sent = []; });
+  await page.click('#key-matches button >> nth=0');
+  assert.deepEqual(await take(page, 'fillPassword'), [{ cmd: 'fillPassword', request: 5 }]);
+  assert.equal(await page.isVisible('#key-panel'), false);
+  await page.click('#key');
+  await page.click('#key-generate');
+  assert.deepEqual(await take(page, 'generatePassword'), [{ cmd: 'generatePassword', index: 20, allow: true }]);
+  await push(page, { type: 'generated', id: 0, text: 'Abc' });
+  assert.deepEqual(await take(page, 'fillNewPassword'), [{ cmd: 'fillNewPassword', secret: 'Abc' }]);
+  await push(page, state([tab(1)], 1, { passwords: vault({ usable: false }) }));
+  assert.equal(await page.isVisible('#key'), false);
+  await push(page, state([tab(1)], 1, { permission: { request: 8, origin: 'https://a.test', kind: 'savePassword', detail: 'me' } }));
+  assert.equal(await page.innerText('#permission-text'), 'Save the password for “me” on https://a.test?');
+  await take(page, 'layout');
+  await push(page, { type: 'notice', text: 'Saved' });
+  assert.ok((await take(page, 'layout')).at(-1).overlay > 20, 'a notice is visible above a web page');
+
+  // Passwords: the page
+  await push(page, built('passwords', { passwords: vault({ state: 'none' }) }));
+  await push(page, { type: 'passwords', items: [] });
+  await page.fill('#setup-first', 'short');
+  await page.click('#setup-save');
+  assert.match(await page.innerText('#notice'), /10 characters/);
+  await page.fill('#setup-first', 'four random words');
+  await page.fill('#setup-second', 'four random wordz');
+  await page.click('#setup-save');
+  assert.equal((await take(page, 'setVaultLock')).length, 0);
+  await page.fill('#setup-second', 'four random words');
+  await page.click('#setup-save');
+  assert.deepEqual(await take(page, 'setVaultLock'), [{ cmd: 'setVaultLock', secret: 'four random words' }]);
+  await push(page, built('passwords', { passwords: vault() }));
+  const logins = [{ id: 1, origin: 'https://www.mail.test', username: 'me@mail.test', changed: now }, { id: 2, origin: 'https://bank.test', username: '', changed: now }];
+  await push(page, { type: 'passwords', items: logins });
+  assert.equal(await page.isVisible('#passwords-setup'), false);
+  assert.match(await page.locator('#passwords-list .item').first().innerText(), /^bank\.test/);
+  await page.click('[aria-label="Show me@mail.test on https://www.mail.test"]');
+  assert.deepEqual(await take(page, 'showPassword'), [{ cmd: 'showPassword', request: 1 }]);
+  await push(page, { type: 'password', id: 1, text: '<i>pw</i>' });
+  assert.equal(await page.innerText('code[data-id="1"]'), '<i>pw</i>');
+  await page.click('#passwords-add');
+  await page.fill('#edit-site', 'shop.test');
+  await page.fill('#edit-name', 'me');
+  await page.click('#edit-generate');
+  await push(page, { type: 'generated', id: 0, text: 'Xy7' });
+  await page.click('#password-edit .primary');
+  assert.deepEqual(await take(page, 'savePassword'), [{ cmd: 'savePassword', request: 0, text: 'https://shop.test', name: 'me', secret: 'Xy7' }]);
+  await push(page, built('passwords', { passwords: vault({ state: 'locked' }) }));
+  assert.equal(await page.isVisible('#passwords-list'), false);
+  assert.equal(await page.locator('code').count(), 0, 'locking removes what was shown');
+
   // Many tabs must not overflow the window
   await push(page, state(Array.from({ length: 20 }, (_, i) => tab(i + 1)), 3));
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.getElementById('new-tab').getBoundingClientRect().right <= innerWidth));
@@ -254,6 +316,13 @@ const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permi
       await show('bookmarks', { type: 'bookmarks', items: marks });
       await show('history', { type: 'history', query: '', offset: 0, more: true, items: marks.map((m, i) => ({ ...m, title: `${m.title} front page`, time: now - i * 30000 })) });
       await show('downloads', { type: 'downloads', items: [dl(3), dl(2, { state: 'done' }), dl(1, { state: 'failed', mode: 'isolated' })] }, { downloads: { active: 1, percent: 50 } });
+      await show('passwords', { type: 'passwords', items: logins }, { passwords: vault() });
+      await show('passwords', { type: 'passwords', items: [] }, { passwords: vault({ state: 'none' }) });
+      await p.screenshot({ path: path.join(shots, `setup-${scheme}.png`) });
+      await show('passwords', { type: 'passwords', items: logins }, { passwords: vault() });
+      await push(p, state([tab(1)], 1, { passwords: vault({ matches: [{ id: 1, username: 'me@mail.test' }] }) }));
+      await p.click('#key');
+      await p.screenshot({ path: path.join(shots, `key-${scheme}.png`) });
       await show('settings', { ...settings, values: { ...settings.values, torBridge: 'custom', torBridgeLines: '' } });
       await p.locator('#tor-section').screenshot({ path: path.join(shots, `bridges-${scheme}.png`) });
       await p.fill('#address', 'ma');
