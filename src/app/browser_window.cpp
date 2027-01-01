@@ -1,0 +1,756 @@
+#include "app/browser_window.h"
+
+#include <dwmapi.h>
+#include <shlwapi.h>
+
+#include <algorithm>
+#include <cmath>
+#include <iterator>
+#include <string_view>
+#include <utility>
+
+#include "app/resource.h"
+#include "app/ui_files.h"
+#include "core/url.h"
+
+namespace ghost::app {
+namespace {
+
+constexpr UINT kTaskMessage = WM_APP + 1;
+constexpr UINT_PTR kSaveTimer = 1, kJanitorTimer = 2;
+constexpr size_t kMaxWaitingPermissions = 4;
+// The .invalid domain can never exist, and requests for it are answered from
+// the executable before they reach the network.
+constexpr wchar_t kUiOrigin[] = L"https://ghost-ui.invalid/";
+constexpr char kUiHeaders[] =
+    "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
+    "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n"
+    "Content-Type: ";
+
+bool IsUiUrl(const std::wstring& url) { return url.starts_with(kUiOrigin); }
+
+enum MenuItem : UINT {
+    kMenuNewTab = 1, kMenuStealth, kMenuIsolated, kMenuReopen, kMenuFind, kMenuPrint, kMenuZoomIn, kMenuZoomOut,
+    kMenuFullScreen, kMenuDevTools, kMenuQuit, kMenuReload, kMenuDuplicate, kMenuMute, kMenuClose, kMenuCloseOthers,
+};
+
+UINT Popup(HWND hwnd, HMENU menu, POINT at, UINT align) {
+    SetForegroundWindow(hwnd);
+    return static_cast<UINT>(TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | align, at.x, at.y, hwnd, nullptr));
+}
+
+}  // namespace
+
+BrowserWindow::BrowserWindow(HINSTANCE instance) : instance_(instance), janitor_(std::make_shared<FolderJanitor>(DataFolder() / L"isolated")) {
+    saved_placement_.length = sizeof(saved_placement_);
+    janitor_->SweepAll();
+    main_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"profile");
+    ui_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"ui");
+}
+
+BrowserWindow::~BrowserWindow() = default;
+
+bool BrowserWindow::Create(int show) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = WindowProc;
+    wc.hInstance = instance_;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(instance_, MAKEINTRESOURCEW(IDI_GHOST));
+    wc.hbrBackground = CreateSolidBrush(SystemUsesDarkMode() ? RGB(27, 31, 36) : RGB(248, 249, 251));
+    wc.lpszClassName = kWindowClass;
+    if (!RegisterClassExW(&wc)) return false;
+    const UINT dpi = GetDpiForSystem();
+    const auto scaled = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
+    if (!CreateWindowExW(0, kWindowClass, L"Ghost Browser", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
+                         scaled(1280), scaled(820), nullptr, nullptr, instance_, this))
+        return false;
+    const BOOL dark = SystemUsesDarkMode() ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd_, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    ShowWindow(hwnd_, show);
+    SetTimer(hwnd_, kJanitorTimer, 1000, nullptr);
+    CreateToolbar();
+    return true;
+}
+
+void BrowserWindow::Start(const std::string& url, bool restore) {
+    if (restore) {
+        const auto session = ParseSession(ReadWholeFile(DataFolder() / L"session.json"));
+        TabId active = 0;
+        for (size_t i = 0; i < session.tabs.size(); ++i) {
+            // Restored tabs load only when first shown.
+            const TabId id = OpenTab(SecurityMode::Normal, "", false);
+            if (auto* state = model_.Find(id)) {
+                state->url = session.tabs[i].url;
+                state->title = session.tabs[i].title;
+                state->page = PageKind::Web;
+            }
+            if (i == session.active) active = id;
+        }
+        if (active && url.empty()) ActivateTab(active);
+    }
+    if (!url.empty()) OpenTab(SecurityMode::Normal, url, true);
+    if (model_.empty()) OpenTab(SecurityMode::Normal, "", true);
+}
+
+// ── Window ───────────────────────────────────────────────────
+
+LRESULT CALLBACK BrowserWindow::WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+        auto* self = static_cast<BrowserWindow*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        self->hwnd_ = hwnd;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+    }
+    if (auto* self = reinterpret_cast<BrowserWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA))) return self->Handle(msg, wp, lp);
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+LRESULT BrowserWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case kTaskMessage:
+            // Carries no data, so a forged message can only run our own queue.
+            RunTasks();
+            return 0;
+        case WM_SIZE:
+            if (wp != SIZE_MINIMIZED) Layout();
+            return 0;
+        case WM_MOVE:
+            if (ui_controller_) ui_controller_->NotifyParentWindowPositionChanged();
+            if (auto* tab = FindTab(model_.active_id())) tab->ParentMoved();
+            return 0;
+        case WM_DPICHANGED: {
+            const auto* r = reinterpret_cast<const RECT*>(lp);
+            SetWindowPos(hwnd_, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+            Layout();
+            return 0;
+        }
+        case WM_GETMINMAXINFO:
+            reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {480, 320};
+            return 0;
+        case WM_SETFOCUS: {
+            const auto* state = model_.Active();
+            auto* tab = FindTab(model_.active_id());
+            if (state && state->page == PageKind::Web && tab && tab->ready()) tab->Focus();
+            else if (ui_controller_) ui_controller_->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            return 0;
+        }
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN: {
+            const KeyChord chord{static_cast<unsigned>(wp), GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_SHIFT) < 0, GetKeyState(VK_MENU) < 0};
+            if (const auto message = ShortcutFor(chord)) {
+                Execute(*message);
+                return 0;
+            }
+            break;
+        }
+        case WM_COPYDATA: {
+            const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
+            if (closing_ || !data || data->dwData != kOpenUrlMessage || data->cbData > 32 * 1024) return FALSE;
+            if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
+            SetForegroundWindow(hwnd_);
+            const std::string target(static_cast<const char*>(data->lpData), data->cbData);
+            if (url::IsWebUrl(target)) Post([this, target] { OpenTab(SecurityMode::Normal, target, true); });
+            return TRUE;
+        }
+        case WM_TIMER:
+            if (wp == kSaveTimer) {
+                KillTimer(hwnd_, kSaveTimer);
+                save_scheduled_ = false;
+                SaveSession();
+            } else if (wp == kJanitorTimer) {
+                janitor_->Work();
+            }
+            return 0;
+        case WM_ENDSESSION:
+            if (wp) SaveSession();
+            return 0;
+        case WM_CLOSE:
+            SaveSession();
+            DestroyWindow(hwnd_);
+            return 0;
+        case WM_DESTROY:
+            Shutdown();
+            PostQuitMessage(0);
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd_, msg, wp, lp);
+}
+
+void BrowserWindow::Shutdown() {
+    closing_ = true;
+    tasks_.clear();
+    for (auto& request : permissions_) request.Answer(false);
+    permissions_.clear();
+    tabs_.clear();  // closes every page; Isolated folders go to the janitor
+    ui_.reset();
+    if (const auto controller = std::exchange(ui_controller_, {})) controller->Close();
+    ShowWindow(hwnd_, SW_HIDE);
+    main_environment_.reset();
+    ui_environment_.reset();
+    // Anything still locked after this is removed at the next start.
+    janitor_->WorkUntil(5000);
+}
+
+void BrowserWindow::Post(std::function<void()> task) {
+    if (closing_) return;
+    tasks_.push_back(std::move(task));
+    PostMessageW(hwnd_, kTaskMessage, 0, 0);
+}
+
+void BrowserWindow::RunTasks() {
+    // Tasks may open a menu, which runs its own message loop and comes back here.
+    while (!closing_ && !tasks_.empty()) {
+        const auto task = std::move(tasks_.front());
+        tasks_.pop_front();
+        task();
+    }
+}
+
+// ── Toolbar ──────────────────────────────────────────────────
+
+void BrowserWindow::CreateToolbar() {
+    ui_environment_->CreateController(hwnd_, true, [this](HRESULT hr, ICoreWebView2Controller* controller) {
+        if (closing_) {
+            if (controller) controller->Close();
+            return;
+        }
+        if (FAILED(hr)) {
+            LogError("Toolbar creation", hr);
+            MessageBoxW(hwnd_, L"Ghost Browser could not start its interface.\n\nDetails are in errors.log in the GhostBrowser folder under your local app data.",
+                        L"Ghost Browser", MB_OK | MB_ICONERROR);
+            DestroyWindow(hwnd_);
+            return;
+        }
+        SetupToolbar(controller);
+    });
+}
+
+void BrowserWindow::SetupToolbar(ICoreWebView2Controller* controller) {
+    ui_controller_ = controller;
+    ui_controller_->get_CoreWebView2(ui_.put());
+    if (!ui_) return;
+
+    ComPtr<ICoreWebView2Settings> settings;
+    if (SUCCEEDED(ui_->get_Settings(settings.put()))) {
+        settings->put_AreDevToolsEnabled(FALSE);
+        settings->put_AreDefaultContextMenusEnabled(FALSE);
+        settings->put_AreHostObjectsAllowed(FALSE);
+        settings->put_IsStatusBarEnabled(FALSE);
+        settings->put_IsZoomControlEnabled(FALSE);
+        if (const auto s3 = GHOST_QUERY(ICoreWebView2Settings3, settings.get())) s3->put_AreBrowserAcceleratorKeysEnabled(FALSE);
+    }
+
+    EventRegistrationToken token{};
+    ui_->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    ui_->add_WebResourceRequested(GHOST_CALLBACK(ICoreWebView2WebResourceRequestedEventHandler, [this](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) { ServeUiFile(args); }), &token);
+    ui_->add_WebMessageReceived(GHOST_CALLBACK(ICoreWebView2WebMessageReceivedEventHandler, [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) { OnToolbarMessage(args); }), &token);
+    // The toolbar never leaves its own page.
+    ui_->add_NavigationStarting(GHOST_CALLBACK(ICoreWebView2NavigationStartingEventHandler, [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) {
+        CoString uri;
+        args->get_Uri(uri.put());
+        if (!IsUiUrl(uri.str())) args->put_Cancel(TRUE);
+    }), &token);
+    ui_->add_NewWindowRequested(GHOST_CALLBACK(ICoreWebView2NewWindowRequestedEventHandler, [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) { args->put_Handled(TRUE); }), &token);
+    ui_->add_ProcessFailed(GHOST_CALLBACK(ICoreWebView2ProcessFailedEventHandler, [this](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) {
+        COREWEBVIEW2_PROCESS_FAILED_KIND kind{};
+        args->get_ProcessFailedKind(&kind);
+        if (kind != COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED && kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) return;
+        Log("The toolbar process ended");
+        Post([this] {
+            ui_ready_ = false;
+            ui_.reset();
+            if (const auto old = std::exchange(ui_controller_, {})) old->Close();
+            if (++ui_failures_ > 3) {
+                MessageBoxW(hwnd_, L"The browser interface keeps crashing and has to close. Your Normal tabs are saved.", L"Ghost Browser", MB_OK | MB_ICONERROR);
+                PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+                return;
+            }
+            ui_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"ui");
+            CreateToolbar();
+        });
+    }), &token);
+    ui_controller_->add_AcceleratorKeyPressed(GHOST_CALLBACK(ICoreWebView2AcceleratorKeyPressedEventHandler, [this](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) {
+        if (HandleKey(args)) args->put_Handled(TRUE);
+    }), &token);
+
+    Layout();
+    ui_->Navigate((std::wstring(kUiOrigin) + L"index.html").c_str());
+}
+
+void BrowserWindow::ServeUiFile(ICoreWebView2WebResourceRequestedEventArgs* args) {
+    ComPtr<ICoreWebView2WebResourceRequest> request;
+    CoString uri;
+    if (FAILED(args->get_Request(request.put())) || FAILED(request->get_Uri(uri.put()))) return;
+    const auto target = ToUtf8(uri.str());
+    if (target.starts_with("data:")) return;
+
+    const UiFile* file = nullptr;
+    for (size_t i = 0; i < kUiFileCount; ++i)
+        if (target == ToUtf8(kUiOrigin) + kUiFiles[i].name) file = &kUiFiles[i];
+
+    ComPtr<IStream> body;
+    std::string headers(kUiHeaders);
+    if (file) {
+        *body.put() = SHCreateMemStream(file->data, static_cast<UINT>(file->size));
+        const std::string_view name(file->name);
+        headers += name.ends_with(".html") ? "text/html; charset=utf-8" : name.ends_with(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8";
+    } else {
+        headers += "text/plain";
+    }
+    ComPtr<ICoreWebView2WebResourceResponse> response;
+    if (ui_environment_ && ui_environment_->get() &&
+        SUCCEEDED(ui_environment_->get()->CreateWebResourceResponse(body.get(), file ? 200 : 404, file ? L"OK" : L"Not Found", ToWide(headers).c_str(), response.put())))
+        args->put_Response(response.get());
+}
+
+void BrowserWindow::OnToolbarMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
+    CoString source, json;
+    args->get_Source(source.put());
+    if (!IsUiUrl(source.str()) || FAILED(args->get_WebMessageAsJson(json.put()))) return;
+    if (auto message = ParseUiMessage(ToUtf8(json.str()))) Post([this, m = std::move(*message)] { Execute(m); });
+    else Log("Rejected a malformed toolbar message");
+}
+
+void BrowserWindow::SendToToolbar(const std::string& json) {
+    if (ui_ && ui_ready_) ui_->PostWebMessageAsJson(ToWide(json).c_str());
+}
+
+void BrowserWindow::FocusToolbar(const char* message) {
+    if (!ui_ready_) {
+        focus_when_ready_ = message;
+        return;
+    }
+    ui_controller_->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    SendToToolbar(std::string("{\"type\":\"") + message + "\"}");
+}
+
+void BrowserWindow::ScheduleUpdate() {
+    if (std::exchange(update_scheduled_, true)) return;
+    Post([this] { Update(); });
+}
+
+void BrowserWindow::Update() {
+    update_scheduled_ = false;
+    UiState state;
+    state.model = &model_;
+    for (const auto& request : permissions_) {
+        if (request.tab != model_.active_id()) continue;
+        state.permission = request.prompt;
+        break;
+    }
+    state.find_matches = find_matches_;
+    state.find_active = find_active_;
+    SendToToolbar(SerializeUiState(state));
+
+    const auto* active = model_.Active();
+    const auto title = active && !active->title.empty() ? ToWide(active->title) + L" - Ghost Browser" : std::wstring(L"Ghost Browser");
+    SetWindowTextW(hwnd_, title.c_str());
+    Layout();
+    // Not restarted while pending, or a page that keeps changing its title
+    // would put off saving forever.
+    if (!std::exchange(save_scheduled_, true)) SetTimer(hwnd_, kSaveTimer, 1500, nullptr);
+}
+
+void BrowserWindow::Layout() {
+    RECT client{};
+    if (closing_ || !GetClientRect(hwnd_, &client) || client.right <= 0 || client.bottom <= 0) return;
+    const auto* state = model_.Active();
+    auto* tab = FindTab(model_.active_id());
+    const bool page = state && state->page == PageKind::Web && tab && tab->ready();
+
+    double scale = GetDpiForWindow(hwnd_) / 96.0;
+    if (const auto c3 = GHOST_QUERY(ICoreWebView2Controller3, ui_controller_.get())) c3->get_RasterizationScale(&scale);
+    const bool hide_toolbar = page && page_full_screen_;
+    const LONG top = hide_toolbar ? 0 : std::min<LONG>(static_cast<LONG>(std::ceil(toolbar_height_ * scale)), client.bottom);
+
+    for (auto& [id, other] : tabs_)
+        if (other.get() != tab || !page) other->Place({}, false);
+    if (page) tab->Place({0, top, client.right, client.bottom}, true);
+    if (ui_controller_) {
+        // The toolbar page fills the window when it draws the page itself.
+        if (!hide_toolbar) ui_controller_->put_Bounds({0, 0, client.right, page ? top : client.bottom});
+        ui_controller_->put_IsVisible(hide_toolbar ? FALSE : TRUE);
+    }
+}
+
+// ── Commands ─────────────────────────────────────────────────
+
+void BrowserWindow::Execute(const UiMessage& m) {
+    if (closing_) return;
+    Tab* tab = FindTab(m.tab ? m.tab : model_.active_id());
+    switch (m.command) {
+        case Command::Ready:
+            ui_ready_ = true;
+            Update();
+            if (!focus_when_ready_.empty()) FocusToolbar(std::exchange(focus_when_ready_, {}).c_str());
+            break;
+        case Command::Layout:
+            toolbar_height_ = m.height;
+            Layout();
+            break;
+        case Command::NewTab: OpenTab(m.mode, "", true); break;
+        case Command::CloseTab: CloseTab(m.tab ? m.tab : model_.active_id()); break;
+        case Command::ActivateTab: ActivateTab(m.tab); break;
+        case Command::MoveTab:
+            model_.Move(m.tab, static_cast<size_t>(m.index));
+            ScheduleUpdate();
+            break;
+        case Command::ToggleMute: if (tab) tab->ToggleMute(); break;
+        case Command::TabMenu: ShowTabMenu(m.tab); break;
+        case Command::ReopenTab:
+            if (const auto last = model_.PopClosed(); last && url::IsWebUrl(*last)) OpenTab(SecurityMode::Normal, *last, true);
+            break;
+        case Command::Navigate: {
+            const auto target = url::ResolveInput(m.text);
+            if (!tab || (target.kind != url::InputKind::Navigate && target.kind != url::InputKind::Search)) break;
+            tab->Navigate(target.url);
+            tab->Focus();
+            break;
+        }
+        case Command::Back: if (tab) tab->Back(); break;
+        case Command::Forward: if (tab) tab->Forward(); break;
+        case Command::Reload: if (tab) tab->Reload(false); break;
+        case Command::HardReload: if (tab) tab->Reload(true); break;
+        case Command::Stop: if (tab) tab->Stop(); break;
+        case Command::FocusAddress: FocusToolbar("focusAddress"); break;
+        case Command::FocusPage: if (tab) tab->Focus(); break;
+        case Command::Menu: ShowMainMenu(); break;
+        case Command::OpenFind:
+            if (const auto* state = model_.Active(); state && state->page == PageKind::Web) FocusToolbar("openFind");
+            break;
+        case Command::Find: if (tab) tab->Find(m.text); break;
+        case Command::FindNext: if (tab) tab->FindMove(true); break;
+        case Command::FindPrevious: if (tab) tab->FindMove(false); break;
+        case Command::CloseFind:
+            // The bar also closes when switching tabs, so stop every search.
+            for (auto& [id, t] : tabs_) t->CloseFind();
+            find_matches_ = find_active_ = 0;
+            break;
+        case Command::ZoomIn: Zoom(1); break;
+        case Command::ZoomOut: Zoom(-1); break;
+        case Command::ZoomReset: Zoom(0); break;
+        case Command::NextTab:
+        case Command::PreviousTab:
+            model_.ActivateRelative(m.command == Command::NextTab ? 1 : -1);
+            ActivateTab(model_.active_id());
+            break;
+        case Command::TabByIndex:
+            if (model_.ActivateIndex(static_cast<size_t>(m.index))) ActivateTab(model_.active_id());
+            break;
+        case Command::LastTab:
+            if (!model_.empty() && model_.ActivateIndex(model_.size() - 1)) ActivateTab(model_.active_id());
+            break;
+        case Command::AnswerPermission:
+            for (auto it = permissions_.begin(); it != permissions_.end(); ++it) {
+                if (it->prompt.request != m.request) continue;
+                auto request = std::move(*it);
+                permissions_.erase(it);
+                request.Answer(m.allow);
+                ScheduleUpdate();
+                break;
+            }
+            break;
+        case Command::FullScreen:
+            // A page in full screen has to leave it itself.
+            if (page_full_screen_ && tab && tab->webview()) tab->webview()->ExecuteScript(L"document.exitFullscreen()", nullptr);
+            else SetFullScreen(!full_screen_);
+            break;
+        case Command::Quit: PostMessageW(hwnd_, WM_CLOSE, 0, 0); break;
+        case Command::None: break;
+    }
+}
+
+void BrowserWindow::ShowMainMenu() {
+    const auto* state = model_.Active();
+    const UINT page = state && state->page == PageKind::Web ? MF_ENABLED : MF_GRAYED;
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, kMenuNewTab, L"New tab\tCtrl+T");
+    AppendMenuW(menu, MF_STRING, kMenuStealth, L"New Stealth tab\tCtrl+Shift+N");
+    AppendMenuW(menu, MF_STRING, kMenuIsolated, L"New Isolated tab");
+    AppendMenuW(menu, MF_STRING, kMenuReopen, L"Reopen closed tab\tCtrl+Shift+T");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | page, kMenuZoomIn, L"Zoom in\tCtrl++");
+    AppendMenuW(menu, MF_STRING | page, kMenuZoomOut, L"Zoom out\tCtrl+-");
+    AppendMenuW(menu, MF_STRING, kMenuFullScreen, L"Full screen\tF11");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | page, kMenuFind, L"Find in page\tCtrl+F");
+    AppendMenuW(menu, MF_STRING | page, kMenuPrint, L"Print\tCtrl+P");
+    AppendMenuW(menu, MF_STRING | page, kMenuDevTools, L"Developer tools\tF12");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kMenuQuit, L"Exit");
+
+    RECT client{};
+    GetClientRect(hwnd_, &client);
+    POINT at{client.right, static_cast<LONG>(toolbar_height_ * GetDpiForWindow(hwnd_) / 96)};
+    ClientToScreen(hwnd_, &at);
+    const UINT chosen = Popup(hwnd_, menu, at, TPM_RIGHTALIGN);
+    DestroyMenu(menu);
+
+    const auto run = [this](Command command, SecurityMode mode = SecurityMode::Normal) {
+        UiMessage m;
+        m.command = command;
+        m.mode = mode;
+        Execute(m);
+    };
+    auto* tab = FindTab(model_.active_id());
+    switch (chosen) {
+        case kMenuNewTab: run(Command::NewTab); break;
+        case kMenuStealth: run(Command::NewTab, SecurityMode::Stealth); break;
+        case kMenuIsolated: run(Command::NewTab, SecurityMode::Isolated); break;
+        case kMenuReopen: run(Command::ReopenTab); break;
+        case kMenuZoomIn: run(Command::ZoomIn); break;
+        case kMenuZoomOut: run(Command::ZoomOut); break;
+        case kMenuFullScreen: run(Command::FullScreen); break;
+        case kMenuFind: run(Command::OpenFind); break;
+        case kMenuPrint: if (tab && tab->webview()) tab->webview()->ExecuteScript(L"window.print()", nullptr); break;
+        case kMenuDevTools: if (tab && tab->webview()) tab->webview()->OpenDevToolsWindow(); break;
+        case kMenuQuit: run(Command::Quit); break;
+        default: break;
+    }
+}
+
+void BrowserWindow::ShowTabMenu(TabId id) {
+    const auto* state = model_.Find(id);
+    if (!state) return;
+    const UINT page = state->page == PageKind::Web ? MF_ENABLED : MF_GRAYED;
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING | page, kMenuReload, L"Reload");
+    AppendMenuW(menu, MF_STRING | page, kMenuDuplicate, L"Duplicate");
+    AppendMenuW(menu, MF_STRING | page, kMenuMute, state->muted ? L"Unmute" : L"Mute");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kMenuClose, L"Close");
+    AppendMenuW(menu, MF_STRING | (model_.size() > 1 ? MF_ENABLED : MF_GRAYED), kMenuCloseOthers, L"Close other tabs");
+    POINT at{};
+    GetCursorPos(&at);
+    const UINT chosen = Popup(hwnd_, menu, at, TPM_LEFTALIGN);
+    DestroyMenu(menu);
+
+    // Messages ran while the menu was open, so the tab may be gone by now.
+    state = model_.Find(id);
+    auto* tab = FindTab(id);
+    if (!state || !tab) return;
+    switch (chosen) {
+        case kMenuReload: tab->Reload(false); break;
+        case kMenuDuplicate: OpenTab(state->mode, std::string(state->url), true, id); break;
+        case kMenuMute: tab->ToggleMute(); break;
+        case kMenuClose: CloseTab(id); break;
+        case kMenuCloseOthers: {
+            std::vector<TabId> others;
+            for (const auto& t : model_.tabs())
+                if (t.id != id) others.push_back(t.id);
+            for (const TabId other : others) CloseTab(other);
+            break;
+        }
+        default: break;
+    }
+}
+
+// ── Tabs ─────────────────────────────────────────────────────
+
+Tab* BrowserWindow::FindTab(TabId id) {
+    const auto it = tabs_.find(id);
+    return it == tabs_.end() ? nullptr : it->second.get();
+}
+
+std::shared_ptr<WebEnvironment> BrowserWindow::EnvironmentFor(SecurityMode mode) {
+    if (mode != SecurityMode::Isolated) return main_environment_;
+    return std::make_shared<WebEnvironment>(janitor_->NewFolder(), [janitor = janitor_](const std::filesystem::path& folder) { janitor->DeleteLater(folder); });
+}
+
+TabId BrowserWindow::OpenTab(SecurityMode mode, const std::string& target, bool activate, std::optional<TabId> after) {
+    if (!ModeAvailable(mode)) return 0;
+    const TabId id = model_.Add(mode, after);
+    if (!id) return 0;
+    auto& tab = tabs_[id] = std::make_unique<Tab>(id, mode, EnvironmentFor(mode), static_cast<TabHost&>(*this));
+    if (!target.empty()) tab->Navigate(target);
+    if (activate) {
+        ActivateTab(id);
+        if (target.empty()) FocusToolbar("focusAddress");
+    }
+    ScheduleUpdate();
+    return id;
+}
+
+void BrowserWindow::CloseTab(TabId id) {
+    if (!model_.Find(id)) return;
+    DropPermissions(id);
+    const bool was_active = model_.active_id() == id;
+    model_.Close(id);
+    const auto doomed = std::move(tabs_[id]);
+    tabs_.erase(id);
+    if (model_.empty()) {
+        PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+        return;
+    }
+    if (was_active) ActivateTab(model_.active_id());
+    ScheduleUpdate();
+}
+
+void BrowserWindow::ActivateTab(TabId id) {
+    if (!model_.Activate(id)) return;
+    if (page_full_screen_) TabFullScreen(id, false);
+    find_matches_ = find_active_ = 0;
+    WakeActiveTab();
+    ScheduleUpdate();
+    auto* tab = FindTab(id);
+    const auto* state = model_.Find(id);
+    if (!tab || !state) return;
+    if (state->page != PageKind::Web) return;
+    Layout();
+    tab->Focus();
+}
+
+void BrowserWindow::WakeActiveTab() {
+    auto* state = model_.Active();
+    auto* tab = FindTab(model_.active_id());
+    if (state && tab && state->page == PageKind::Web && !tab->ready() && !state->loading && !state->url.empty()) tab->Navigate(std::string(state->url));
+}
+
+void BrowserWindow::SaveSession() {
+    auto text = SerializeSession(model_);
+    if (text == last_session_) return;
+    if (WriteFileAtomically(DataFolder() / L"session.json", text)) last_session_ = std::move(text);
+    else Log("The session could not be saved");
+}
+
+void BrowserWindow::DropPermissions(TabId id) {
+    std::erase_if(permissions_, [id](PermissionRequest& request) {
+        if (request.tab != id) return false;
+        request.Answer(false);
+        return true;
+    });
+    ScheduleUpdate();
+}
+
+void BrowserWindow::SetFullScreen(bool on) {
+    if (on == full_screen_) return;
+    full_screen_ = on;
+    const LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+    if (on) {
+        GetWindowPlacement(hwnd_, &saved_placement_);
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &monitor);
+        const RECT& r = monitor.rcMonitor;
+        SetWindowLongPtrW(hwnd_, GWL_STYLE, style & ~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW));
+        SetWindowPos(hwnd_, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    } else {
+        SetWindowLongPtrW(hwnd_, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+        SetWindowPlacement(hwnd_, &saved_placement_);
+        SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+    Layout();
+}
+
+void BrowserWindow::Zoom(int direction) {
+    static constexpr int kSteps[] = {25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500};
+    const auto* state = model_.Active();
+    auto* tab = FindTab(model_.active_id());
+    if (!state || !tab) return;
+    int next = 100;
+    if (direction > 0) {
+        const auto* it = std::upper_bound(std::begin(kSteps), std::end(kSteps), state->zoom_percent);
+        next = it == std::end(kSteps) ? kSteps[std::size(kSteps) - 1] : *it;
+    } else if (direction < 0) {
+        const auto* it = std::lower_bound(std::begin(kSteps), std::end(kSteps), state->zoom_percent);
+        next = it == std::begin(kSteps) ? kSteps[0] : *(it - 1);
+    }
+    tab->SetZoom(next);
+}
+
+// ── Events from tabs ─────────────────────────────────────────
+
+void BrowserWindow::TabChanged(TabId) { ScheduleUpdate(); }
+
+void BrowserWindow::TabReady(TabId id) {
+    Layout();
+    if (id == model_.active_id())
+        if (auto* tab = FindTab(id)) tab->Focus();
+    ScheduleUpdate();
+}
+
+void BrowserWindow::TabCloseRequested(TabId id) {
+    Post([this, id] { CloseTab(id); });
+}
+
+void BrowserWindow::TabPopup(TabId opener, std::shared_ptr<PopupRequest> request) {
+    Post([this, opener, request = std::move(request)] {
+        const auto* state = model_.Find(opener);
+        auto* source = FindTab(opener);
+        if (!state || !source) return;
+        // A popup shares its opener's mode, profile and process, so a private
+        // page can never open a tab that remembers things.
+        const SecurityMode mode = state->mode;
+        const auto environment = source->environment();
+        const TabId id = model_.Add(mode, opener);
+        if (!id) return;
+        auto& tab = tabs_[id] = std::make_unique<Tab>(id, mode, environment, static_cast<TabHost&>(*this));
+        tab->AdoptPopup(request);
+        ActivateTab(id);
+    });
+}
+
+void BrowserWindow::TabPermission(PermissionRequest request) {
+    const auto waiting = std::count_if(permissions_.begin(), permissions_.end(), [&](const auto& r) { return r.tab == request.tab; });
+    if (static_cast<size_t>(waiting) >= kMaxWaitingPermissions) {
+        request.Answer(false);
+        return;
+    }
+    request.prompt.request = next_permission_++;
+    permissions_.push_back(std::move(request));
+    ScheduleUpdate();
+}
+
+void BrowserWindow::TabFullScreen(TabId id, bool on) {
+    if (on && id != model_.active_id()) return;
+    if (page_full_screen_ == on) return;
+    page_full_screen_ = on;
+    SetFullScreen(on);
+    Layout();
+}
+
+void BrowserWindow::TabFindResult(TabId id, int matches, int active) {
+    if (id != model_.active_id()) return;
+    find_matches_ = matches;
+    find_active_ = active;
+    ScheduleUpdate();
+}
+
+void BrowserWindow::TabBrowserProcessGone(TabId id) {
+    Post([this, id] {
+        auto* tab = FindTab(id);
+        const auto* state = model_.Find(id);
+        if (!tab || !state) return;
+        const auto dead = tab->environment();
+        tab->Reset();
+        if (state->mode == SecurityMode::Isolated) {
+            tab->set_environment(EnvironmentFor(state->mode));
+            return;
+        }
+        // Normal and Stealth tabs share one process: replace it once, and point
+        // every affected tab at the replacement.
+        if (dead == main_environment_) main_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"profile");
+        tab->set_environment(main_environment_);
+        for (auto& [other_id, other] : tabs_) {
+            if (other->environment() != dead) continue;
+            if (!other->ready()) other->set_environment(main_environment_);
+        }
+    });
+}
+
+bool BrowserWindow::HandleKey(ICoreWebView2AcceleratorKeyPressedEventArgs* args) {
+    COREWEBVIEW2_KEY_EVENT_KIND kind{};
+    UINT key = 0;
+    args->get_KeyEventKind(&kind);
+    args->get_VirtualKey(&key);
+    if (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN) return false;
+    const KeyChord chord{key, GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_SHIFT) < 0, GetKeyState(VK_MENU) < 0};
+    const auto message = ShortcutFor(chord);
+    if (!message) return false;
+    Post([this, m = *message] { Execute(m); });
+    return true;
+}
+
+}  // namespace ghost::app

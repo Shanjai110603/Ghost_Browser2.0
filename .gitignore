@@ -28,9 +28,8 @@ cmake_install.cmake
 CTestTestfile.cmake
 Makefile
 *.cmake
+!cmake/*.cmake
 !CMakeLists.txt
-!vcpkg.json
-!vcpkg-configuration.json
 
 # --- vcpkg ---
 vcpkg_installed/
@@ -96,3 +95,7 @@ installers/macos/*.dmg
 *.temp
 *.bak
 *.swp
+
+# --- Reports written by build.ps1 and --self-test ---
+build-report.txt
+selftest-report.txt

@@ -1,3 +1,0 @@
-Process started with PID 16752. argc = 1, argv[0] = C:\Users\shanj\OneDrive\Desktop\GhostBrower 2.0\ghost-browser\build\tests\ipc\Debug\ghost_ipc_test.exe
-Process started with PID 47468. argc = 4, argv[0] = C:\Users\shanj\OneDrive\Desktop\GhostBrower 2.0\ghost-browser\build\tests\ipc\Debug\ghost_ipc_test.exe
-argv[1] = --ipc-channel=test-chan-1

@@ -1,83 +1,48 @@
-# Ghost Secure Browser
+# Ghost Browser
 
-**Built for the People, Not the Panopticon.**
+A privacy-focused web browser for Windows, built on Microsoft's WebView2 (Chromium).
 
-A native, security-first web browser with multi-process architecture, integrated Tor support, local AI inference, and hardware-backed credential storage.
+**Status: early development.** It is not ready to protect anyone at risk. Only what is listed under "Works now" exists.
 
-## Architecture Overview
+## Works now
+- Tabs: open, close, reorder, mute, duplicate, reopen, and restore after a restart
+- Address bar with search (DuckDuckGo), back, forward, reload, find in page, zoom, full screen, print
+- Popups open as tabs; popups you didn't click for are blocked
+- Permission prompts that count once and are never remembered
+- Connection label taken from Chromium's own verdict
+- Three kinds of tab:
 
-Ghost Browser uses a strict multi-process model where the UI orchestrator never touches the network or renders web content directly:
+| Mode | What it does |
+|---|---|
+| Normal | Keeps cookies and cache. Open tabs come back next time. |
+| Stealth | Uses an InPrivate profile, shared by all Stealth tabs. |
+| Isolated | Its own browser process and its own folder, which is deleted when the tab closes, or at the next start if Windows still holds it. |
 
-```
-┌─────────────────────┐
-│   Orchestrator      │  ← Win32/Direct2D UI (ghost_browser.exe)
-│   (Main Process)    │
-├─────────────────────┤
-│  ┌───────────────┐  │
-│  │ Tab Manager   │──┼──→ ghost_renderer.exe (per-tab WebView2)
-│  │ IPC Broker    │──┼──→ ghost_net_engine.exe (networking)
-│  │ Shield Ctrl   │──┼──→ ghost_ai_worker.exe (local LLM)
-│  └───────────────┘  │
-└─────────────────────┘
-```
+None of these modes hides your IP address or stops websites from recognising your device.
 
-## Shield Modes
+## Planned, not built yet
+1. History, bookmarks, downloads page, settings
+2. Tracker and ad blocking, encrypted DNS, fingerprinting and WebRTC protection
+3. Tor tabs
+4. Password vault
+5. AI sidebar
+6. Installer and signed releases. The files in `installers/` and the Python files in `scripts/` belong to the old prototype and don't work with this version.
 
-| Mode | Color | Protection Level |
-|------|-------|-----------------|
-| **Normal** | Gray | Baseline fingerprint resistance, DoH DNS |
-| **Stealth** | Green | + No persistent history, enhanced countermeasures |
-| **Isolated** | Purple | + AppContainer sandbox, RAM-only storage, pixel streaming |
-| **Tor** | Yellow | + Onion routing, per-tab circuit isolation |
+## Build
+You need Windows 10 21H2 or newer and Visual Studio 2022 or newer with the **Desktop development with C++** workload. Libraries are downloaded and checked against fixed SHA-256 hashes.
 
-## Building
-
-### Prerequisites
-
-- CMake 3.25+
-- MSVC 2022 (19.40+) or Clang 18+
-- vcpkg (for dependency management)
-- Python 3.10+ (for asset fetching and build scripts)
-
-### Build Steps
-
-```bash
-# 1. Fetch binary assets (Tor, AI model, blocklists)
-python scripts/fetch_assets.py
-
-# 2. Configure with CMake + vcpkg
-cmake -B build -S . -DCMAKE_TOOLCHAIN_FILE=[vcpkg-root]/scripts/buildsystems/vcpkg.cmake
-
-# 3. Build
-cmake --build build --config Release
-
-# 4. Verify build security properties
-python scripts/verify_build.py build/
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -SelfTest
 ```
 
-### Executable Targets
+The browser is at `build\bin\Release\ghost_browser.exe`. The self test opens a window by itself, visits `example.com` and `iana.org` using a temporary profile, and closes again. The results are in `build-report.txt`.
 
-| Binary | Purpose |
-|--------|---------|
-| `ghost_browser.exe` | Main orchestrator (UI + tab management) |
-| `ghost_renderer.exe` | Per-tab WebView2 renderer worker |
-| `ghost_net_engine.exe` | Network proxy (DoH, Tor, blocklist) |
-| `ghost_ai_worker.exe` | Local LLM inference (llama.cpp) |
+## Code
+| Folder | Contents |
+|---|---|
+| `src/core` | Browser logic without any Windows code; builds and is tested on Linux too |
+| `src/app` | Window, tabs and WebView2 |
+| `ui` | Toolbar, new tab page and crash page; compiled into the program |
+| `tests` | Core tests, fuzz test, and `node tests/ui/ui.test.js` for the toolbar (needs Playwright) |
 
-## Security
-
-See [THREAT_MODEL.md](THREAT_MODEL.md) for the complete threat model covering:
-- T1–T8 threat actors and mitigations
-- Trust boundary matrix
-- Attack surface analysis
-- Accepted risks
-
-## Minimum System Requirements
-
-- **Windows**: Windows 10 21H2 (Build 19044) or later
-- **RAM**: 4GB minimum, 8GB recommended (16GB for AI features)
-- **Disk**: 2GB (without AI model), 3GB (with AI model)
-
-## License
-
-Proprietary. All rights reserved.
+Security design and known limits: [THREAT_MODEL.md](THREAT_MODEL.md)

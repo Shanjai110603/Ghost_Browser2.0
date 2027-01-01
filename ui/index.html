@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ghost Browser</title>
+<link rel="stylesheet" href="ui.css">
+</head>
+<body>
+<header id="chrome">
+  <div id="tabbar">
+    <div id="tabs" role="tablist" aria-label="Tabs"></div>
+    <button id="new-tab" class="icon" title="New tab (Ctrl+T)" aria-label="New tab"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></button>
+  </div>
+  <div id="toolbar" role="toolbar" aria-label="Navigation">
+    <button id="back" class="icon" title="Back (Alt+Left)" aria-label="Back"><svg viewBox="0 0 16 16"><path d="M13 8H3M7.5 3.5 3 8l4.5 4.5"/></svg></button>
+    <button id="forward" class="icon" title="Forward (Alt+Right)" aria-label="Forward"><svg viewBox="0 0 16 16"><path d="M3 8h10M8.5 3.5 13 8l-4.5 4.5"/></svg></button>
+    <button id="reload" class="icon" title="Reload (Ctrl+R)" aria-label="Reload"><svg viewBox="0 0 16 16"><path id="reload-path" d="M13 8a5 5 0 1 1-1.6-3.700M13 2.5v3h-3"/></svg></button>
+    <form id="address-form">
+      <span id="security" hidden></span>
+      <span id="mode" hidden></span>
+      <input id="address" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Search or enter address" placeholder="Search or enter address">
+      <button id="zoom" type="button" hidden title="Reset zoom (Ctrl+0)"></button>
+    </form>
+    <button id="menu" class="icon" title="Menu" aria-label="Menu" aria-haspopup="menu"><svg viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h10"/></svg></button>
+  </div>
+  <div id="permission" class="infobar" role="alertdialog" aria-labelledby="permission-text" hidden>
+    <span id="permission-text"></span>
+    <button id="permission-deny">Block</button>
+    <button id="permission-allow">Allow once</button>
+  </div>
+  <form id="find" class="infobar" role="search" hidden>
+    <input id="find-text" type="text" spellcheck="false" autocomplete="off" aria-label="Find in page" placeholder="Find in page">
+    <span id="find-count" aria-live="polite"></span>
+    <button type="button" id="find-previous" class="icon" title="Previous match" aria-label="Previous match"><svg viewBox="0 0 16 16"><path d="M3.5 10 8 5.5l4.5 4.5"/></svg></button>
+    <button type="submit" id="find-next" class="icon" title="Next match" aria-label="Next match"><svg viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button>
+    <button type="button" id="find-close" class="icon" title="Close" aria-label="Close find bar"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+  </form>
+</header>
+
+<main id="newtab" hidden>
+  <h1 id="newtab-title"></h1>
+  <p id="newtab-text"></p>
+  <form id="search-form"><input id="search" type="text" spellcheck="false" autocomplete="off" aria-label="Search the web" placeholder="Search or enter address"></form>
+  <div id="modes">
+    <button data-mode="normal"><strong>Normal</strong><span>Keeps you signed in. Tabs come back next time.</span></button>
+    <button data-mode="stealth"><strong>Stealth</strong><span>Cookies and cache are dropped when its tabs close.</span></button>
+    <button data-mode="isolated"><strong>Isolated</strong><span>Its own browser process and a folder deleted on close.</span></button>
+  </div>
+</main>
+<main id="crashed" hidden>
+  <h1>This page stopped working</h1>
+  <p>The tab's process ended unexpectedly. Your other tabs are not affected.</p>
+  <button id="crashed-reload" class="primary">Reload page</button>
+</main>
+<script src="ui.js"></script>
+</body>
+</html>

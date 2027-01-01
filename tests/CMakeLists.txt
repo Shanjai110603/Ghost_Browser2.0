@@ -1,12 +1,15 @@
-# Ghost Browser Test Suite
-# Currently placeholder structure â€” tests will be populated in Phase 6
+add_executable(ghost_core_tests core/test_core.cpp)
+target_link_libraries(ghost_core_tests PRIVATE ghost_core)
+add_executable(ghost_core_fuzz core/fuzz_core.cpp)
+target_link_libraries(ghost_core_fuzz PRIVATE ghost_core)
 
-add_subdirectory(ipc)
-add_subdirectory(phase3)
-# add_subdirectory(networking)
-# add_subdirectory(fingerprint)
-# add_subdirectory(memory)
-# add_subdirectory(ai)
-# add_subdirectory(security)
-
-message(STATUS "Ghost Browser tests: stub directories present (not yet built)")
+if(MINGW)
+    target_link_options(ghost_core_tests PRIVATE -static)
+    target_link_options(ghost_core_fuzz PRIVATE -static)
+else()
+    add_test(NAME core COMMAND ghost_core_tests)
+    # Four independent shards, so ctest -j can run them side by side.
+    foreach(seed 1 2 3 4)
+        add_test(NAME fuzz-${seed} COMMAND ghost_core_fuzz 50000 ${seed})
+    endforeach()
+endif()

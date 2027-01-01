@@ -1,0 +1,194 @@
+#include "app/self_test.h"
+
+#include <algorithm>
+#include <thread>
+#include <utility>
+
+#include "app/win_util.h"
+
+namespace ghost::app {
+namespace fs = std::filesystem;
+
+SelfTest* SelfTest::current_ = nullptr;
+
+namespace {
+constexpr char kSite[] = "https://example.com/";
+constexpr DWORD kWatchdogMs = 5 * 60 * 1000;
+}  // namespace
+
+SelfTest::SelfTest(BrowserWindow& window, fs::path report) : window_(window), report_(std::move(report)) { AddSteps(); }
+
+void SelfTest::Start() {
+    current_ = this;
+    // If the window ever hangs, the report on disk still shows how far it got.
+    std::thread([] {
+        Sleep(kWatchdogMs);
+        TerminateProcess(GetCurrentProcess(), 3);
+    }).detach();
+    Write("INCOMPLETE: the browser stopped or hung at this point");
+    SetTimer(nullptr, 0, 100, OnTimer);
+}
+
+void CALLBACK SelfTest::OnTimer(HWND, UINT, UINT_PTR, DWORD) {
+    if (current_) current_->Tick();
+}
+
+TabState* SelfTest::state(TabId id) { return window_.model_.Find(id); }
+TabId SelfTest::Newest() const {
+    TabId newest = 0;
+    for (const auto& t : window_.model_.tabs()) newest = std::max(newest, t.id);
+    return newest;
+}
+void SelfTest::Script(TabId id, const wchar_t* code) {
+    if (auto* tab = window_.FindTab(id); tab && tab->webview()) tab->webview()->ExecuteScript(code, nullptr);
+}
+void SelfTest::ScriptAsUser(TabId id, const wchar_t* code) {
+    const auto parameters = std::wstring(L"{\"userGesture\":true,\"expression\":\"") + code + L"\"}";
+    if (auto* tab = window_.FindTab(id); tab && tab->webview()) tab->webview()->CallDevToolsProtocolMethod(L"Runtime.evaluate", parameters.c_str(), nullptr);
+}
+fs::path SelfTest::FolderOf(TabId id) {
+    auto* tab = window_.FindTab(id);
+    return tab ? tab->environment()->folder() : fs::path();
+}
+
+void SelfTest::AddSteps() {
+    const auto loaded = [this](TabId id) {
+        auto* s = state(id);
+        auto* tab = window_.FindTab(id);
+        return s && tab && tab->ready() && !s->loading && s->url == kSite && s->title == "Example Domain";
+    };
+    const auto title_is = [this](TabId id, const char* title) { auto* s = state(id); return s && s->title == title; };
+    const auto open = [this](SecurityMode mode, const char* url) { return window_.OpenTab(mode, url, true); };
+    constexpr auto kShowCookie = L"document.title = 'cookie=' + document.cookie";
+
+    steps_ = {
+        {"toolbar starts", [] {}, [this] { return window_.ui_ready_; }, 60000},
+        {"page loads and sets its title", [=, this] { first_ = open(SecurityMode::Normal, kSite); }, [=, this] { return loaded(first_); }, 60000},
+        {"https page is reported secure", [] {}, [this] { auto* s = state(first_); return s && s->security == Security::Secure; }},
+        {"page appears below the toolbar", [] {}, [this] {
+            auto* tab = window_.FindTab(first_);
+            RECT r{};
+            BOOL visible = FALSE;
+            return tab && tab->GetPlacement(&r, &visible) && visible && r.top > 20 && r.bottom > r.top;
+        }},
+        {"zoom changes", [this] { window_.Zoom(1); }, [this] { auto* s = state(first_); return s && s->zoom_percent == 110; }},
+        {"page cannot send messages to the browser", [this] {
+            if (auto* tab = window_.FindTab(first_); tab && tab->webview()) {
+                EventRegistrationToken token{};
+                tab->webview()->add_WebMessageReceived(GHOST_CALLBACK(ICoreWebView2WebMessageReceivedEventHandler, [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs*) { ++page_messages_; }), &token);
+            }
+            Script(first_, L"try { window.chrome.webview.postMessage({cmd:'closeTab'}) } catch {}");
+        }, [this] { return page_messages_ == 0; }, 2000, true},
+        {"popup without a click is blocked", [this] { count_ = window_.model_.size(); Script(first_, L"void window.open('https://example.com/')"); },
+         [this] { return window_.model_.size() == count_; }, 2000, true},
+        {"popup after a click opens as a tab", [this] { count_ = window_.model_.size(); ScriptAsUser(first_, L"void window.open('https://example.com/')"); },
+         [=, this] { return window_.model_.size() == count_ + 1 && loaded(Newest()); }},
+        {"popup tab closes itself", [this] { count_ = window_.model_.size(); Script(Newest(), L"window.close()"); },
+         [this] { return window_.model_.size() == count_ - 1; }},
+        {"Normal tab stores a cookie", [=, this] { window_.ActivateTab(first_); Script(first_, L"document.cookie = 'ghost=1; max-age=3600; path=/; secure'; document.title = 'cookie=' + document.cookie"); },
+         [=, this] { return title_is(first_, "cookie=ghost=1"); }},
+        {"second Normal tab sees the cookie", [=, this] { second_ = open(SecurityMode::Normal, kSite); }, [=, this] {
+            if (loaded(second_)) Script(second_, kShowCookie);
+            return title_is(second_, "cookie=ghost=1");
+        }},
+        {"Stealth tab does not see it", [=, this] { second_ = open(SecurityMode::Stealth, kSite); }, [=, this] {
+            if (loaded(second_)) Script(second_, kShowCookie);
+            return title_is(second_, "cookie=");
+        }},
+        {"Stealth cookie is set", [this] { Script(second_, L"document.cookie = 'stealth=1; max-age=3600; path=/; secure'; document.title = 'cookie=' + document.cookie"); },
+         [=, this] { return title_is(second_, "cookie=stealth=1"); }},
+        {"Stealth cookie is gone after closing", [=, this] { window_.CloseTab(second_); second_ = 0; }, [=, this] {
+            // Give the profile a moment to be torn down before reopening.
+            if (!second_ && GetTickCount64() - started_ > 3000) second_ = open(SecurityMode::Stealth, kSite);
+            if (second_ && loaded(second_)) Script(second_, kShowCookie);
+            return second_ && title_is(second_, "cookie=");
+        }, 30000},
+        {"Isolated tab runs in its own folder", [=, this] { second_ = open(SecurityMode::Isolated, kSite); isolated_folder_ = FolderOf(second_); }, [=, this] {
+            std::error_code ec;
+            return loaded(second_) && isolated_folder_ != DataFolder() / L"profile" && fs::exists(isolated_folder_, ec);
+        }, 60000},
+        {"Isolated tab does not see the cookie", [=, this] { Script(second_, kShowCookie); }, [=, this] { return title_is(second_, "cookie="); }},
+        {"Isolated folder is deleted after closing", [this] { window_.CloseTab(second_); }, [this] {
+            std::error_code ec;
+            auto renamed = isolated_folder_;
+            renamed += L".delete";
+            return !fs::exists(isolated_folder_, ec) && !fs::exists(renamed, ec);
+        }, 60000},
+        {"Tor tab is refused", [=, this] { count_ = window_.model_.size(); open(SecurityMode::Tor, kSite); }, [this] { return window_.model_.size() == count_; }, 500, true},
+        {"crashed page is shown and recovers", [this] {
+            window_.ActivateTab(first_);
+            if (auto* tab = window_.FindTab(first_); tab && tab->webview()) tab->webview()->CallDevToolsProtocolMethod(L"Page.crash", L"{}", nullptr);
+        }, [=, this] {
+            auto* s = state(first_);
+            if (s && s->page == PageKind::Crashed) {
+                count_ = 0;
+                window_.FindTab(first_)->Reload(false);
+                s->title.clear();
+            }
+            return count_ == 0 && loaded(first_);
+        }, 30000},
+        {"session file holds only Normal tabs", [=, this] { open(SecurityMode::Stealth, "https://www.iana.org/"); window_.SaveSession(); }, [] {
+            const auto text = ReadWholeFile(DataFolder() / L"session.json");
+            return text.find("example.com") != std::string::npos && text.find("iana.org") == std::string::npos;
+        }, 3000, true},
+        {"20 tabs open and close", [=, this] {
+            count_ = window_.model_.size();
+            std::vector<TabId> ids;
+            for (int i = 0; i < 20; ++i) ids.push_back(open(i % 2 ? SecurityMode::Stealth : SecurityMode::Normal, "about:blank"));
+            // Closing while pages are still being created is the hard case.
+            for (const TabId id : ids) window_.CloseTab(id);
+        }, [this] { return window_.model_.size() == count_; }, 3000, true},
+        {"still loads pages afterwards", [=, this] { second_ = open(SecurityMode::Normal, kSite); }, [=, this] { return loaded(second_); }},
+    };
+}
+
+void SelfTest::Tick() {
+    if (finished_) return;
+    if (at_ >= steps_.size()) {
+        finished_ = true;
+        Write(failures_ == 0 ? "RESULT: all checks passed" : "RESULT: some checks FAILED");
+        PostMessageW(window_.hwnd_, WM_CLOSE, 0, 0);
+        return;
+    }
+    const auto& step = steps_[at_];
+    if (!begun_) {
+        begun_ = true;
+        started_ = GetTickCount64();
+        step.begin();
+        return;
+    }
+    const bool ok = step.passed();
+    const ULONGLONG took = GetTickCount64() - started_;
+    const bool timed_out = took >= step.timeout_ms;
+    if (step.must_hold ? (ok && !timed_out) : (!ok && !timed_out)) return;
+    Record(step, ok, took);
+    begun_ = false;
+    ++at_;
+}
+
+std::string SelfTest::Describe() const {
+    // Only test pages are open, so this contains nothing personal.
+    std::string out;
+    for (const auto& t : window_.model_.tabs())
+        out += "         tab " + std::to_string(t.id) + " " + std::string(ModeName(t.mode)) + " " + std::string(PageKindName(t.page)) + " " + t.url + " \"" + t.title +
+               "\" security=" + std::string(SecurityName(t.security)) + (t.loading ? " loading" : "") + "\n";
+    return out;
+}
+
+void SelfTest::Record(const Step& step, bool ok, ULONGLONG took) {
+    lines_ += std::string(ok ? "[ ok ] " : "[FAIL] ") + step.name + " (" + std::to_string(took) + " ms)\n";
+    if (!ok) {
+        ++failures_;
+        lines_ += Describe();
+    }
+    Write("INCOMPLETE: the browser stopped or hung at this point");
+}
+
+void SelfTest::Write(const char* ending) {
+    CoString runtime;
+    GetAvailableCoreWebView2BrowserVersionString(nullptr, runtime.put());
+    WriteFileAtomically(report_, "Ghost Browser self test\nWindows " + WindowsVersion() + ", WebView2 " + ToUtf8(runtime.str()) + "\n\n" + lines_ + "\n" + ending + "\n" +
+                                     (failures_ ? "\nerrors.log:\n" + ReadWholeFile(DataFolder() / L"errors.log") : std::string()));
+}
+
+}  // namespace ghost::app

@@ -1,0 +1,46 @@
+# Pinned third-party files. Every download is checked against its SHA-256.
+set(GHOST_DEPS "${CMAKE_BINARY_DIR}/deps")
+
+function(ghost_fetch url hash dest)
+    if(EXISTS "${dest}")
+        file(SHA256 "${dest}" actual)
+        if(actual STREQUAL hash)
+            return()
+        endif()
+    endif()
+    message(STATUS "Downloading ${url}")
+    file(DOWNLOAD "${url}" "${dest}" EXPECTED_HASH SHA256=${hash} TLS_VERIFY ON STATUS result)
+    list(GET result 0 code)
+    if(NOT code EQUAL 0)
+        file(REMOVE "${dest}")
+        message(FATAL_ERROR "Download failed: ${url} (${result})")
+    endif()
+endfunction()
+
+ghost_fetch(https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp
+    aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63
+    "${GHOST_DEPS}/include/nlohmann/json.hpp")
+ghost_fetch(https://raw.githubusercontent.com/doctest/doctest/v2.4.12/doctest/doctest.h
+    94029a7d32da24a56249658147dbd2b33ff0b9ed665295cbbaf19aafff5b0ced
+    "${GHOST_DEPS}/include/doctest.h")
+
+if(WIN32)
+    set(WEBVIEW2_VERSION 1.0.4443.33)
+    ghost_fetch(https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/${WEBVIEW2_VERSION}/microsoft.web.webview2.${WEBVIEW2_VERSION}.nupkg
+        a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b
+        "${GHOST_DEPS}/webview2-${WEBVIEW2_VERSION}.zip")
+    set(WEBVIEW2_DIR "${GHOST_DEPS}/webview2-${WEBVIEW2_VERSION}")
+    if(NOT EXISTS "${WEBVIEW2_DIR}/build/native/include/WebView2.h")
+        file(ARCHIVE_EXTRACT INPUT "${WEBVIEW2_DIR}.zip" DESTINATION "${WEBVIEW2_DIR}")
+    endif()
+    add_library(webview2 INTERFACE)
+    target_include_directories(webview2 SYSTEM INTERFACE "${WEBVIEW2_DIR}/build/native/include")
+    if(MSVC)
+        target_link_libraries(webview2 INTERFACE "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib")
+    else()
+        # MinGW is only used to check that the code compiles and links.
+        file(WRITE "${GHOST_DEPS}/mingw/EventToken.h" "#include <eventtoken.h>\n")
+        target_include_directories(webview2 SYSTEM INTERFACE "${GHOST_DEPS}/mingw")
+        target_link_libraries(webview2 INTERFACE "${WEBVIEW2_DIR}/build/native/x64/WebView2Loader.dll.lib")
+    endif()
+endif()
