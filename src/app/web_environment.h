@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "app/com.h"
@@ -14,15 +15,15 @@ namespace ghost::app {
 inline constexpr wchar_t kMinimumRuntime[] = L"120.0.2210.55";
 
 // One WebView2 environment: a profile folder plus its own browser process.
-// Chromium's sandbox stays on: no browser arguments are ever passed here.
+// Chromium's sandbox stays on; `arguments` must never weaken it.
 class WebEnvironment : public std::enable_shared_from_this<WebEnvironment> {
 public:
     using Ready = std::function<void(HRESULT, ICoreWebView2Environment*)>;
     using Gone = std::function<void(const std::filesystem::path&)>;
 
     // `gone` runs when the last user of the environment lets go of it.
-    explicit WebEnvironment(std::filesystem::path folder, Gone gone = nullptr)
-        : folder_(std::move(folder)), gone_(std::move(gone)) {}
+    WebEnvironment(std::filesystem::path folder, std::wstring arguments, Gone gone = nullptr)
+        : folder_(std::move(folder)), arguments_(std::move(arguments)), gone_(std::move(gone)) {}
     ~WebEnvironment();
     WebEnvironment(const WebEnvironment&) = delete;
     WebEnvironment& operator=(const WebEnvironment&) = delete;
@@ -39,6 +40,7 @@ private:
     void Finish(HRESULT hr, ICoreWebView2Environment* environment);
 
     std::filesystem::path folder_;
+    std::wstring arguments_;
     Gone gone_;
     ComPtr<ICoreWebView2Environment> environment_;
     std::vector<Ready> waiting_;

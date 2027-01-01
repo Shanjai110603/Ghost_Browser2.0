@@ -41,6 +41,25 @@ if(MSVC)
     target_compile_options(sqlite3 PRIVATE /w /sdl-)
 endif()
 
+# Filter lists built into the program. The browser downloads newer ones itself.
+# EasyList and EasyPrivacy: dual licensed GPL-3.0 / CC BY-SA 3.0, https://easylist.to
+ghost_fetch(https://registry.npmjs.org/@eyeo/filterlists/-/filterlists-1.0.114.tgz
+    85e7518b8847402603153d8ad21423ea3891ac1a7704cecdb3f5d6430540a128
+    "${GHOST_DEPS}/filterlists-1.0.114.tgz")
+# Public Suffix List, as packaged by psl. MPL-2.0 / MIT.
+ghost_fetch(https://registry.npmjs.org/psl/-/psl-1.15.0.tgz
+    4ea826bb9e3b205b6faaca31c29fbb80dfed11bf757a186fa591c1139f8ee714
+    "${GHOST_DEPS}/psl-1.15.0.tgz")
+set(GHOST_LISTS "${GHOST_DEPS}/lists")
+if(NOT EXISTS "${GHOST_LISTS}/suffixes.txt")
+    file(MAKE_DIRECTORY "${GHOST_LISTS}")
+    file(ARCHIVE_EXTRACT INPUT "${GHOST_DEPS}/filterlists-1.0.114.tgz" DESTINATION "${GHOST_DEPS}/filterlists" PATTERNS "*8C13E995-*" "*D72B6F06-*")
+    file(ARCHIVE_EXTRACT INPUT "${GHOST_DEPS}/psl-1.15.0.tgz" DESTINATION "${GHOST_DEPS}/psl" PATTERNS "*/data/rules.js")
+    file(COPY_FILE "${GHOST_DEPS}/filterlists/package/filterlists/8C13E995-8F06-4927-BEA7-6C845FB7EEBF" "${GHOST_LISTS}/easylist.txt")
+    file(COPY_FILE "${GHOST_DEPS}/filterlists/package/filterlists/D72B6F06-52B2-4FED-96A2-1BF59CDD7AEC" "${GHOST_LISTS}/easyprivacy.txt")
+    file(COPY_FILE "${GHOST_DEPS}/psl/package/data/rules.js" "${GHOST_LISTS}/suffixes.txt")
+endif()
+
 if(WIN32)
     set(WEBVIEW2_VERSION 1.0.4443.33)
     ghost_fetch(https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/${WEBVIEW2_VERSION}/microsoft.web.webview2.${WEBVIEW2_VERSION}.nupkg

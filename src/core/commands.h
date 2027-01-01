@@ -23,6 +23,7 @@ enum class Command {
     LoadBookmarks, ToggleBookmark, EditBookmark, RemoveBookmark, ImportBookmarks, ExportBookmarks,
     LoadDownloads, DownloadAction, ClearDownloads,
     LoadSettings, SetSetting,
+    SetProtection, UpdateLists,
 };
 
 // What ClearData removes. Combined as bits.
@@ -67,6 +68,8 @@ struct UiState {
     std::optional<PermissionPrompt> permission;
     int find_matches = 0;
     int find_active = 0;
+    std::string protection_site{};  // empty when the active tab shows no website
+    bool protection_on = true;
     bool bookmarked = false;  // the active tab's address
     int downloads_active = 0;
     int downloads_percent = -1;  // -1 when unknown

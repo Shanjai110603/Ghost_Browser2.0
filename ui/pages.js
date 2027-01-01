@@ -163,7 +163,18 @@ function showDownloads(items) {
 $('downloads-clear').addEventListener('click', () => send('clearDownloads'));
 
 // ── Settings ─────────────────────────────────────────────────
-function showSettings({ engines, values, version }) {
+const DNS_STATUS = {
+  encrypted: 'On. Your network can’t read or change the names you look up, but it can usually still tell which sites you connect to.',
+  system: 'Off. Your network sees every site name you look up.',
+  restart: 'Restart the browser to turn this on.',
+  proxy: 'Not used, because Windows is set to use a proxy.',
+  fallback: 'Could not be reached. Using normal DNS until you restart.',
+};
+function showSettings({ engines, values, version, privacy }) {
+  $('lists-status').textContent = `${privacy.rules.toLocaleString()} rules, ` + (privacy.listsUpdated ? `updated ${new Date(privacy.listsUpdated * 1000).toLocaleDateString()}` : 'as included with the browser');
+  $('lists-update').disabled = privacy.updating;
+  $('lists-update').textContent = privacy.updating ? 'Updating' : 'Update now';
+  $('dns-status').textContent = DNS_STATUS[privacy.dns] ?? '';
   document.querySelector('[data-setting=search]').replaceChildren(...engines.map(e => Object.assign(el('option', '', e.name), { value: e.id })));
   for (const input of document.querySelectorAll('[data-setting]')) {
     const value = values[input.dataset.setting];
@@ -173,6 +184,7 @@ function showSettings({ engines, values, version }) {
 }
 for (const input of document.querySelectorAll('[data-setting]'))
   input.addEventListener('change', () => send('setSetting', { name: input.dataset.setting, text: String(input.type === 'checkbox' ? input.checked : input.value) }));
+$('lists-update').addEventListener('click', () => send('updateLists'));
 $('clear-run').addEventListener('click', () => {
   const picked = { history: $('clear-history').checked, downloads: $('clear-downloads').checked, siteData: $('clear-site-data').checked, cache: $('clear-cache').checked };
   if (!Object.values(picked).some(Boolean)) return showNotice('Choose what to clear first.');

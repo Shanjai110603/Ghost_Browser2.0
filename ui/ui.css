@@ -52,6 +52,14 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 #mode.isolated { color: var(--isolated); }
 #zoom { flex: none; padding: 2px 8px; font-size: 12px; }
 
+#shield { display: flex; align-items: center; gap: 3px; width: auto; height: 26px; padding: 5px; }
+#shield.off { color: var(--muted); opacity: .6; }
+#shield:not(.off) path { fill: color-mix(in srgb, var(--focus) 25%, transparent); }
+#shield-count { font-size: 11px; font-variant-numeric: tabular-nums; }
+#shield-panel { position: absolute; top: 100%; left: 0; right: 0; display: flex; align-items: center; gap: 8px; padding: 12px 16px; background: var(--bar); border-bottom: 1px solid var(--line); }
+#shield-panel div { flex: 1; min-width: 0; }
+#shield-panel strong, #shield-panel span { display: block; overflow-wrap: anywhere; }
+#shield-panel span { color: var(--muted); font-size: 12px; }
 #star { width: 26px; height: 26px; padding: 5px; }
 #star[aria-pressed=true] { color: var(--focus); }
 #star[aria-pressed=true] svg { fill: currentColor; }

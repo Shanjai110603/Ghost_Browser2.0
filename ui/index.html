@@ -19,6 +19,7 @@
       <span id="security" hidden></span>
       <span id="mode" hidden></span>
       <input id="address" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Search or enter address" placeholder="Search or enter address">
+      <button id="shield" class="icon" type="button" hidden aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 16 16"><path d="M8 1.8 13 3.6v4c0 3.2-2.1 5.5-5 6.6-2.9-1.1-5-3.4-5-6.6v-4z"/></svg><span id="shield-count"></span></button>
       <button id="star" class="icon" type="button" hidden aria-pressed="false"><svg viewBox="0 0 16 16"><path d="m8 2 1.8 3.8 4.2.5-3.1 2.9.8 4.1L8 11.3l-3.7 2 .8-4.1L2 6.3l4.2-.5z"/></svg></button>
       <button id="zoom" type="button" hidden title="Reset zoom (Ctrl+0)"></button>
     </form>
@@ -37,6 +38,11 @@
     <button type="submit" id="find-next" class="icon" title="Next match" aria-label="Next match"><svg viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button>
     <button type="button" id="find-close" class="icon" title="Close" aria-label="Close find bar"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
   </form>
+  <div id="shield-panel" role="dialog" aria-labelledby="shield-title" hidden>
+    <div><strong id="shield-title"></strong><span id="shield-text"></span></div>
+    <button id="shield-settings" class="outline">Settings</button>
+    <button id="shield-toggle" class="primary"></button>
+  </div>
   <div id="suggestions" role="listbox" aria-label="Suggestions" hidden></div>
 </header>
 
@@ -78,6 +84,13 @@
     <label class="row"><span>Search engine</span><select data-setting="search"></select></label>
     <label class="row"><span>Open my tabs from last time<small>Only Normal tabs come back.</small></span><input type="checkbox" data-setting="restoreTabs"></label>
     <label class="row"><span>Ask where to save each download</span><input type="checkbox" data-setting="askDownload"></label>
+  </section>
+  <section>
+    <h2>Privacy</h2>
+    <label class="row"><span>Block ads and trackers<small id="lists-status"></small></span><input type="checkbox" data-setting="blockAds"></label>
+    <div class="row"><span>Filter lists<small>EasyList and EasyPrivacy. Updated every few days from easylist.to.</small></span><button id="lists-update" class="outline">Update now</button></div>
+    <label class="row"><span>Make fingerprinting harder<small>Gives each site different canvas, graphics and audio readings. Your device can still be recognised in other ways.</small></span><input type="checkbox" data-setting="fingerprint"></label>
+    <label class="row"><span>Encrypted DNS<small id="dns-status"></small></span><select data-setting="dns"><option value="quad9">Quad9</option><option value="cloudflare">Cloudflare</option><option value="system">Off, use Windows</option></select></label>
   </section>
   <section>
     <h2>History</h2>

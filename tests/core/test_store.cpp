@@ -252,5 +252,32 @@ TEST_CASE("page messages are validated") {
     CHECK(clear->flags == (kClearHistory | kClearSiteData));
     CHECK(ShortcutFor({'H', true, false, false})->page == PageKind::History);
     CHECK(nlohmann::json::accept(HistoryMessage("\xff", 0, {{"https://a.test/", "\xff", 1, 1}}, false)));
-    CHECK(nlohmann::json::accept(SettingsMessage({}, "2")));
+    CHECK(nlohmann::json::accept(SettingsMessage({}, {}, "2")));
+}
+
+TEST_CASE("protection exceptions are kept for Normal tabs only") {
+    TempFolder dir;
+    {
+        auto store = Store::Open(dir.db());
+        CHECK(store->SetProtected(N, "a.test", false));
+        CHECK(store->SetProtected(N, "b.test", false));
+        CHECK(store->SetProtected(N, "b.test", true));
+        CHECK(!store->SetProtected(SecurityMode::Stealth, "private.test", false));
+        CHECK(!store->SetProtected(SecurityMode::Isolated, "private.test", false));
+        CHECK(store->SetSetting("dns", "cloudflare"));
+        CHECK(!store->SetSetting("dns", "evil.test"));
+    }
+    auto store = Store::Open(dir.db());
+    CHECK(store->UnprotectedSites() == std::vector<std::string>{"a.test"});
+    CHECK(store->settings().dns == "cloudflare");
+    store.reset();
+    CHECK(!dir.Contains("private.test"));
+}
+
+TEST_CASE("page scripts carry data as data") {
+    CHECK(HidingScript("(f)\n", ".a[b=\"\\\"]{}") == R"js((f)(".a[b=\"\\\"]{}");)js");
+    CHECK(FingerprintScript("(f)", "k", {"a.test", "b"}) == R"js((f)("k",["a.test","b"]);)js");
+    CHECK(ParseUiMessage(R"({"cmd":"setProtection","text":"a.test","allow":false})"));
+    CHECK(!ParseUiMessage(R"({"cmd":"setProtection","text":"","allow":false})"));
+    CHECK(!ParseUiMessage(R"({"cmd":"setProtection","text":"a.test"})"));
 }

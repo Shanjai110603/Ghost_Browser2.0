@@ -40,6 +40,7 @@ struct TabState {
     bool audible = false;
     bool muted = false;
     int zoom_percent = 100;
+    int blocked = 0;  // requests stopped on this page
 };
 
 // Ordered tab list. Pure bookkeeping: no windows, no locks, UI thread only.

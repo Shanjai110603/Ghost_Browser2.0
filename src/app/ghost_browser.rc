@@ -26,3 +26,6 @@ BEGIN
         VALUE "Translation", 0x0409, 1200
     END
 END
+IDR_EASYLIST RCDATA "easylist.txt"
+IDR_EASYPRIVACY RCDATA "easyprivacy.txt"
+IDR_SUFFIXES RCDATA "suffixes.txt"

@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS bookmarks(id INTEGER PRIMARY KEY AUTOINCREMENT, url T
 CREATE TABLE IF NOT EXISTS downloads(id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, path TEXT NOT NULL, state INTEGER NOT NULL,
     received INTEGER NOT NULL, total INTEGER NOT NULL, started INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS unprotected(site TEXT PRIMARY KEY);
 PRAGMA user_version = 1;
 )";
 
@@ -257,6 +258,20 @@ std::vector<Download> Store::Downloads(size_t limit) {
         d.started = s.Int(6);
         out.push_back(std::move(d));
     }
+    return out;
+}
+
+// ── Protection ───────────────────────────────────────────────
+
+bool Store::SetProtected(SecurityMode mode, const std::string& site, bool on) {
+    if (!ModePersists(mode) || site.empty() || site.size() > 255) return false;
+    return Statement(db_, on ? "DELETE FROM unprotected WHERE site = ?" : "INSERT OR IGNORE INTO unprotected VALUES(?)").Bind(site).Run();
+}
+
+std::vector<std::string> Store::UnprotectedSites() {
+    Statement s(db_, "SELECT site FROM unprotected");
+    std::vector<std::string> out;
+    while (s.Row()) out.push_back(s.Text(0));
     return out;
 }
 

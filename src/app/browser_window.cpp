@@ -46,12 +46,21 @@ UINT Popup(HWND hwnd, HMENU menu, POINT at, UINT align) {
 BrowserWindow::BrowserWindow(HINSTANCE instance) : instance_(instance), janitor_(std::make_shared<FolderJanitor>(DataFolder() / L"isolated")) {
     saved_placement_.length = sizeof(saved_placement_);
     janitor_->SweepAll();
-    main_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"profile");
-    ui_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"ui");
     store_ = Store::Open(DataFolder() / L"ghost.db");
     if (store_->was_damaged()) Log("The database was damaged and has been replaced");
     if (store_->in_memory()) Log("The database could not be opened");
     store_->ExpireHistory(static_cast<int64_t>(std::time(nullptr)));
+    privacy_ = std::make_unique<Privacy>(
+        *store_,
+        [box = mailbox_](std::function<void()> task) {
+            std::lock_guard lock(box->mutex);
+            if (!box->window) return;
+            box->tasks.push_back(std::move(task));
+            PostMessageW(box->window, kTaskMessage, 0, 0);
+        },
+        [this] { AskForNormalDns(); });
+    main_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"profile", privacy_->browser_arguments());
+    ui_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"ui", L"");
     downloads_ = std::make_unique<DownloadManager>(*store_, [this] { DownloadsChanged(); }, [this](TabId id) { ReleaseDrainedTab(id); });
 }
 
@@ -85,12 +94,17 @@ bool BrowserWindow::Create(int show) {
     const BOOL dark = SystemUsesDarkMode() ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd_, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
     ShowWindow(hwnd_, show);
+    {
+        std::lock_guard lock(mailbox_->mutex);
+        mailbox_->window = hwnd_;
+    }
     SetTimer(hwnd_, kJanitorTimer, 1000, nullptr);
     CreateToolbar();
     return true;
 }
 
 void BrowserWindow::Start(const std::string& url, bool restore) {
+    if (restore) SetTimer(hwnd_, kListTimer, 30 * 1000, nullptr);  // not in the self test
     if (restore && store_->settings().restore_tabs) {
         const auto session = ParseSession(ReadWholeFile(DataFolder() / L"session.json"));
         TabId active = 0;
@@ -186,6 +200,9 @@ LRESULT BrowserWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
                 SaveSession();
             } else if (wp == kJanitorTimer) {
                 janitor_->Work();
+            } else if (wp == kListTimer) {
+                SetTimer(hwnd_, kListTimer, 60 * 60 * 1000, nullptr);
+                privacy_->UpdateListsIfOld();
             } else if (wp == kDownloadTimer) {
                 KillTimer(hwnd_, kDownloadTimer);
                 downloads_dirty_ = false;
@@ -222,6 +239,11 @@ LRESULT BrowserWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
 void BrowserWindow::Shutdown() {
     closing_ = true;
     tasks_.clear();
+    {
+        std::lock_guard lock(mailbox_->mutex);
+        mailbox_->window = nullptr;
+        mailbox_->tasks.clear();
+    }
     for (auto& request : permissions_) request.Answer(false);
     permissions_.clear();
     downloads_->CancelAll();
@@ -243,6 +265,11 @@ void BrowserWindow::Post(std::function<void()> task) {
 }
 
 void BrowserWindow::RunTasks() {
+    {
+        std::lock_guard lock(mailbox_->mutex);
+        for (auto& task : mailbox_->tasks) tasks_.push_back(std::move(task));
+        mailbox_->tasks.clear();
+    }
     // Tasks may open a menu, which runs its own message loop and comes back here.
     while (!closing_ && !tasks_.empty()) {
         const auto task = std::move(tasks_.front());
@@ -310,7 +337,7 @@ void BrowserWindow::SetupToolbar(ICoreWebView2Controller* controller) {
                 PostMessageW(hwnd_, WM_CLOSE, 0, 0);
                 return;
             }
-            ui_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"ui");
+            ui_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"ui", L"");
             CreateToolbar();
         });
     }), &token);
@@ -386,6 +413,11 @@ void BrowserWindow::Update() {
     state.find_matches = find_matches_;
     state.find_active = find_active_;
     if (const auto* tab = model_.Active(); tab && tab->mode == SecurityMode::Normal && tab->page == PageKind::Web) state.bookmarked = store_->FindBookmark(tab->url).has_value();
+    if (const auto* tab = model_.Active(); tab && tab->page == PageKind::Web && url::IsWebUrl(tab->url)) {
+        const auto site_host = url::HostOf(tab->url);
+        state.protection_site = privacy_->SiteOf(site_host);
+        state.protection_on = privacy_->IsProtected(tab->mode, site_host);
+    }
     state.downloads_active = downloads_->running();
     state.downloads_percent = downloads_->percent();
     SendToToolbar(SerializeUiState(state));
@@ -617,7 +649,7 @@ Tab* BrowserWindow::FindTab(TabId id) {
 
 std::shared_ptr<WebEnvironment> BrowserWindow::EnvironmentFor(SecurityMode mode) {
     if (mode != SecurityMode::Isolated) return main_environment_;
-    return std::make_shared<WebEnvironment>(janitor_->NewFolder(), [janitor = janitor_](const std::filesystem::path& folder) { janitor->DeleteLater(folder); });
+    return std::make_shared<WebEnvironment>(janitor_->NewFolder(), privacy_->browser_arguments(), [janitor = janitor_](const std::filesystem::path& folder) { janitor->DeleteLater(folder); });
 }
 
 TabId BrowserWindow::OpenTab(SecurityMode mode, const std::string& target, bool activate, std::optional<TabId> after) {
@@ -638,8 +670,10 @@ void BrowserWindow::CloseTab(TabId id) {
     if (!model_.Find(id)) return;
     DropPermissions(id);
     const bool was_active = model_.active_id() == id;
+    const bool was_stealth = model_.Find(id)->mode == SecurityMode::Stealth;
     model_.Close(id);
     popups_.erase(id);
+    if (was_stealth && std::none_of(model_.tabs().begin(), model_.tabs().end(), [](const TabState& t) { return t.mode == SecurityMode::Stealth; })) privacy_->StealthEnded();
     auto doomed = std::move(tabs_[id]);
     tabs_.erase(id);
     // Closing the WebView would stop its downloads, so it stays until they end.
@@ -801,7 +835,7 @@ void BrowserWindow::TabBrowserProcessGone(TabId id) {
         }
         // Normal and Stealth tabs share one process: replace it once, and point
         // every affected tab at the replacement.
-        if (dead == main_environment_) main_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"profile");
+        if (dead == main_environment_) main_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"profile", privacy_->browser_arguments());
         tab->set_environment(main_environment_);
         for (auto& [other_id, other] : tabs_) {
             if (other->environment() != dead) continue;

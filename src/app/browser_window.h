@@ -3,12 +3,14 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
 
 #include "app/com.h"
 #include "app/downloads.h"
+#include "app/privacy.h"
 #include "app/tab.h"
 #include "app/web_environment.h"
 #include "app/win_util.h"
@@ -37,7 +39,15 @@ public:
 private:
     friend class SelfTest;
 
-    static constexpr UINT_PTR kSaveTimer = 1, kJanitorTimer = 2, kDownloadTimer = 3;
+    static constexpr UINT_PTR kSaveTimer = 1, kJanitorTimer = 2, kDownloadTimer = 3, kListTimer = 4;
+
+    // Work handed over by other threads. Shared with them, because they can
+    // outlive this window.
+    struct Mailbox {
+        std::mutex mutex;
+        std::deque<std::function<void()>> tasks;
+        HWND window = nullptr;  // null before the window opens and while closing
+    };
 
     static LRESULT CALLBACK ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -76,6 +86,10 @@ private:
     void ReleaseDrainedTab(TabId id);
     bool ConfirmClose();
 
+    // Privacy
+    void SetProtection(const std::string& site, bool on);
+    void AskForNormalDns();
+
     void ShowMainMenu();
     void ShowTabMenu(TabId id);
 
@@ -94,6 +108,7 @@ private:
     // TabHost
     HWND ParentWindow() override { return hwnd_; }
     TabState* StateOf(TabId id) override { return model_.Find(id); }
+    Privacy& PrivacyOf() override { return *privacy_; }
     void TabChanged(TabId id) override;
     void TabReady(TabId id) override;
     void TabCloseRequested(TabId id) override;
@@ -124,6 +139,9 @@ private:
     std::map<TabId, std::unique_ptr<Tab>> draining_;  // closed, but still downloading
     std::set<TabId> popups_;                          // opened by a page
     std::unique_ptr<Store> store_;
+    std::shared_ptr<Mailbox> mailbox_ = std::make_shared<Mailbox>();
+    std::unique_ptr<Privacy> privacy_;
+    ULONGLONG dns_asked_ = 0;
     std::unique_ptr<DownloadManager> downloads_;
     std::filesystem::path download_folder_;  // replaces the user's folder in the self test
     bool downloads_dirty_ = false;

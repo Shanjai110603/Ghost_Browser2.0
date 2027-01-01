@@ -43,6 +43,23 @@ std::vector<unsigned char> ReadStream(IStream* stream, size_t limit) {
     return out;
 }
 
+uint32_t TypeOf(COREWEBVIEW2_WEB_RESOURCE_CONTEXT context) {
+    switch (context) {
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT: return kSubdocument;
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET: return kStyle;
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE: return kImage;
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA: return kMedia;
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT: return kFont;
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT: return kScript;
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST:
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH:
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_EVENT_SOURCE: return kXhr;
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET: return kWebSocket;
+        case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING: return kPing;
+        default: return kOther;
+    }
+}
+
 }  // namespace
 
 Tab::Tab(TabId id, SecurityMode mode, std::shared_ptr<WebEnvironment> environment, TabHost& host)
@@ -57,6 +74,8 @@ void Tab::Reset() {
     security_events_.reset();
     webview_.reset();
     find_listening_ = false;
+    script_id_.clear();
+    ++script_version_;
     reported_security_ = Security::Unknown;
     // Close() can run events, so the member is cleared first.
     if (const auto controller = std::exchange(controller_, {})) controller->Close();
@@ -107,7 +126,11 @@ void Tab::Setup(ICoreWebView2Controller* controller) {
     ListenToNavigation();
     ListenToRequests();
     ListenToSecurity();
+    // No page may load before the script is in place.
+    RefreshScript([this] { Begin(); });
+}
 
+void Tab::Begin() {
     if (const auto popup = std::exchange(pending_popup_, nullptr)) {
         popup->args->put_NewWindow(webview_.get());
         popup->args->put_Handled(TRUE);
@@ -117,6 +140,62 @@ void Tab::Setup(ICoreWebView2Controller* controller) {
         webview_->Navigate(ToWide(std::exchange(pending_url_, {})).c_str());
     }
     host_.TabReady(id_);
+}
+
+void Tab::RefreshScript(std::function<void()> then) {
+    if (!webview_) return;
+    const unsigned version = ++script_version_;
+    if (!script_id_.empty()) webview_->RemoveScriptToExecuteOnDocumentCreated(std::exchange(script_id_, {}).c_str());
+    const auto script = host_.PrivacyOf().PageScript(mode_, environment_->folder().filename().wstring());
+    if (script.empty()) {
+        if (then) then();
+        return;
+    }
+    const HRESULT hr = webview_->AddScriptToExecuteOnDocumentCreated(script.c_str(), GHOST_CALLBACK(ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler, Guard([this, version, then](HRESULT result, LPCWSTR id) {
+        if (FAILED(result)) LogError("Protection script", result);
+        if (!webview_) return;
+        if (SUCCEEDED(result) && id) {
+            if (version == script_version_) script_id_ = id;
+            else webview_->RemoveScriptToExecuteOnDocumentCreated(id);  // a newer one is on its way
+        }
+        if (then) then();
+    })));
+    if (FAILED(hr)) {
+        LogError("Protection script", hr);
+        if (then) then();
+    }
+}
+
+void Tab::EnterPage(const std::string& target) {
+    page_url_ = target.substr(0, target.find('#'));
+    page_host_ = url::HostOf(target);
+    auto& privacy = host_.PrivacyOf();
+    blocking_ = url::IsWebUrl(target) && privacy.BlocksOn(mode_, page_host_);
+    page_flags_ = blocking_ ? privacy.filters().PageFlags(page_url_) : 0;
+}
+
+void Tab::FilterRequest(ICoreWebView2WebResourceRequestedEventArgs* args) {
+    if (!blocking_) return;
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT context{};
+    ComPtr<ICoreWebView2WebResourceRequest> request;
+    CoString uri;
+    if (FAILED(args->get_ResourceContext(&context)) || FAILED(args->get_Request(request.put())) || FAILED(request->get_Uri(uri.put()))) return;
+    const auto target = ToUtf8(uri.str());
+    // The page itself always loads; only what it pulls in is filtered.
+    if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && target.substr(0, target.find('#')) == page_url_) return;
+    if (!host_.PrivacyOf().filters().ShouldBlock({target, page_host_, TypeOf(context), page_flags_})) return;
+    ComPtr<ICoreWebView2WebResourceResponse> response;
+    auto* environment = environment_->get();
+    if (!environment || FAILED(environment->CreateWebResourceResponse(nullptr, 403, L"Blocked", L"", response.put())) || FAILED(args->put_Response(response.get()))) return;
+    if (auto* state = host_.StateOf(id_)) ++state->blocked;
+    host_.TabChanged(id_);
+}
+
+void Tab::HideAds() {
+    if (!blocking_ || !webview_) return;
+    auto& privacy = host_.PrivacyOf();
+    const auto css = privacy.filters().HidingCss(page_host_, page_flags_);
+    if (!css.empty()) webview_->ExecuteScript(privacy.HideScript(css).c_str(), nullptr);
 }
 
 void Tab::ListenToPage() {
@@ -177,13 +256,25 @@ void Tab::ListenToPage() {
 
 void Tab::ListenToNavigation() {
     EventRegistrationToken token{};
-    webview_->add_NavigationStarting(GHOST_CALLBACK(ICoreWebView2NavigationStartingEventHandler, Guard([this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*) {
+    webview_->add_NavigationStarting(GHOST_CALLBACK(ICoreWebView2NavigationStartingEventHandler, Guard([this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) {
+        // Also runs for every redirect.
+        CoString target;
+        args->get_Uri(target.put());
+        args->get_NavigationId(&navigation_);
+        EnterPage(ToUtf8(target.str()));
         if (auto* state = host_.StateOf(id_)) {
+            state->blocked = 0;
             state->loading = true;
             state->page = PageKind::Web;
         }
         host_.TabNavigated(id_);
         host_.TabChanged(id_);
+    })), &token);
+
+    webview_->add_ContentLoading(GHOST_CALLBACK(ICoreWebView2ContentLoadingEventHandler, Guard([this](ICoreWebView2*, ICoreWebView2ContentLoadingEventArgs* args) {
+        BOOL error_page = FALSE;
+        args->get_IsErrorPage(&error_page);
+        if (!error_page) HideAds();
     })), &token);
 
     webview_->add_SourceChanged(GHOST_CALLBACK(ICoreWebView2SourceChangedEventHandler, Guard([this](ICoreWebView2* view, ICoreWebView2SourceChangedEventArgs* args) {
@@ -204,6 +295,10 @@ void Tab::ListenToNavigation() {
     webview_->add_HistoryChanged(GHOST_CALLBACK(ICoreWebView2HistoryChangedEventHandler, Guard([this](ICoreWebView2*, IUnknown*) { RefreshHistory(); })), &token);
 
     webview_->add_NavigationCompleted(GHOST_CALLBACK(ICoreWebView2NavigationCompletedEventHandler, Guard([this](ICoreWebView2* view, ICoreWebView2NavigationCompletedEventArgs* args) {
+        // A load that was replaced by a newer one must not touch its state.
+        UINT64 navigation = 0;
+        args->get_NavigationId(&navigation);
+        if (navigation_ && navigation != navigation_) return;
         // A cancelled load or a download leaves the previous page in place.
         CoString source;
         view->get_Source(source.put());
@@ -211,6 +306,8 @@ void Tab::ListenToNavigation() {
             state->loading = false;
             state->url = ToUtf8(source.str());
             state->security = reported_security_;
+            // Differs when the load was cancelled or turned into a download.
+            if (state->url.substr(0, state->url.find('#')) != page_url_) EnterPage(state->url);
         }
         BOOL success = FALSE;
         args->get_IsSuccess(&success);
@@ -221,6 +318,12 @@ void Tab::ListenToNavigation() {
 
 void Tab::ListenToRequests() {
     EventRegistrationToken token{};
+    // Newer runtimes also report what frames from other sites and workers load.
+    const auto view22 = GHOST_QUERY(ICoreWebView2_22, webview_.get());
+    if (!view22 || FAILED(view22->AddWebResourceRequestedFilterWithRequestSourceKinds(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)))
+        webview_->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    webview_->add_WebResourceRequested(GHOST_CALLBACK(ICoreWebView2WebResourceRequestedEventHandler, Guard([this](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) { FilterRequest(args); })), &token);
+
     webview_->add_NewWindowRequested(GHOST_CALLBACK(ICoreWebView2NewWindowRequestedEventHandler, Guard([this](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) {
         args->put_Handled(TRUE);  // never let WebView2 open its own bare window
         BOOL by_user = FALSE;

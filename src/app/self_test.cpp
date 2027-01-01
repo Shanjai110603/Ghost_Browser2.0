@@ -71,6 +71,38 @@ void SelfTest::AddSteps() {
             BOOL visible = FALSE;
             return tab && tab->GetPlacement(&r, &visible) && visible && r.top > 20 && r.bottom > r.top;
         }},
+        {"names are looked up through encrypted DNS only", [] {}, [this] {
+            const auto counts = window_.privacy_->dns_counts();
+            return window_.privacy_->dns_encrypted() && counts.encrypted > 0 && counts.system == 0;
+        }},
+        {"tracker is blocked and counted", [this] {
+            Script(first_, L"(() => { const s = document.createElement('script'); s.onerror = () => { document.title = 'blocked'; }; s.onload = () => { document.title = 'loaded'; }; s.src = 'https://www.google-analytics.com/analytics.js'; document.head.append(s); })()");
+        }, [=, this] { auto* s = state(first_); return title_is(first_, "blocked") && s->blocked == 1; }},
+        {"ad box is hidden", [this] {
+            Script(first_, L"(() => { const d = document.createElement('div'); d.className = 'AdSense'; d.textContent = 'ad'; document.body.append(d); document.title = 'ad ' + getComputedStyle(d).display; })()");
+        }, [=, this] { return title_is(first_, "ad none"); }},
+        {"fingerprint protection runs in pages", [this] {
+            Script(first_, L"document.title = 'fp ' + [navigator.getBattery === undefined, String(HTMLCanvasElement.prototype.toDataURL).includes('[native code]')]");
+        }, [=, this] { return title_is(first_, "fp true,true"); }},
+        {"WebRTC shows no local address", [this] {
+            Script(first_, L"(async () => { const c = new RTCPeerConnection(), found = []; c.createDataChannel('x'); c.onicecandidate = e => { if (e.candidate) found.push(e.candidate.candidate); }; await c.setLocalDescription(); setTimeout(() => { document.title = 'rtc ' + found.some(x => / typ host/.test(x) && /\\.local | (10|192\\.168|172\\.(1[6-9]|2\\d|3[01]))\\.\\d/.test(x)); }, 3000); })()");
+        }, [=, this] { return title_is(first_, "rtc false"); }},
+        {"protection can be switched off for a site", [this] { window_.SetProtection("example.com", false); count_ = 0; }, [=, this] {
+            if (count_ == 0 && loaded(first_)) {
+                count_ = 1;
+                Script(first_, L"document.title = 'battery ' + typeof navigator.getBattery");
+            }
+            return title_is(first_, "battery function");
+        }},
+        {"and on again", [this] { window_.SetProtection("example.com", true); count_ = 0; }, [=, this] {
+            if (count_ == 0 && loaded(first_)) {
+                count_ = 1;
+                Script(first_, L"document.title = 'battery ' + typeof navigator.getBattery");
+            }
+            return title_is(first_, "battery undefined");
+        }},
+        {"filter lists can be updated", [this] { count_ = 0; window_.privacy_->UpdateLists([this](bool ok) { count_ = ok ? 1 : 2; }); },
+         [this] { return count_ == 1 && window_.privacy_->status().lists_updated > 0 && window_.privacy_->status().rules > 50000; }, 90000},
         {"zoom changes", [this] { window_.Zoom(1); }, [this] { auto* s = state(first_); return s && s->zoom_percent == 110; }},
         {"page cannot send messages to the browser", [this] {
             if (auto* tab = window_.FindTab(first_); tab && tab->webview()) {

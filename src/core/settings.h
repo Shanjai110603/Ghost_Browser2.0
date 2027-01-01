@@ -15,6 +15,9 @@ struct Settings {
     bool restore_tabs = true;
     bool save_history = true;
     bool ask_download = false;
+    bool block_ads = true;
+    bool fingerprint = true;     // make device readings differ per site
+    std::string dns = "quad9";   // or "cloudflare", or "system" for normal DNS
     int history_days = 90;  // 0 keeps history until it is deleted by hand
 
     std::string_view SearchUrl() const;

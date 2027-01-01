@@ -64,6 +64,10 @@ public:
     void RemoveDownload(int64_t row);
     std::vector<Download> Downloads(size_t limit);  // newest first
 
+    // Sites where the user switched protection off. Private tabs are refused.
+    bool SetProtected(SecurityMode mode, const std::string& site, bool on);
+    std::vector<std::string> UnprotectedSites();
+
     const Settings& settings() const { return settings_; }
     bool SetSetting(std::string_view name, std::string_view value);
 

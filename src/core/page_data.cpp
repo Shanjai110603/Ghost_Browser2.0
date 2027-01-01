@@ -30,12 +30,22 @@ std::string DownloadsMessage(const std::vector<Download>& downloads) {
     return Dump({{"type", "downloads"}, {"items", items}});
 }
 
-std::string SettingsMessage(const Settings& s, std::string_view version) {
+std::string SettingsMessage(const Settings& s, const PrivacyStatus& privacy, std::string_view version) {
     json engines = json::array();
     for (const auto& e : SearchEngines()) engines.push_back({{"id", std::string(e.id)}, {"name", std::string(e.name)}});
     return Dump({{"type", "settings"}, {"engines", engines}, {"version", std::string(version)},
                  {"values", {{"search", s.search}, {"restoreTabs", s.restore_tabs}, {"saveHistory", s.save_history},
-                             {"askDownload", s.ask_download}, {"historyDays", std::to_string(s.history_days)}}}});
+                             {"askDownload", s.ask_download}, {"blockAds", s.block_ads}, {"fingerprint", s.fingerprint}, {"dns", s.dns}, {"historyDays", std::to_string(s.history_days)}}},
+                 {"privacy", {{"listsUpdated", privacy.lists_updated}, {"rules", privacy.rules}, {"updating", privacy.updating}, {"dns", privacy.dns}}}});
+}
+
+static std::string CallScript(std::string_view source, const std::string& arguments) {
+    while (source.ends_with('\n') || source.ends_with('\r')) source.remove_suffix(1);
+    return std::string(source) + "(" + arguments + ");";
+}
+std::string HidingScript(std::string_view source, std::string_view css) { return CallScript(source, Dump(json(std::string(css)))); }
+std::string FingerprintScript(std::string_view source, std::string_view key, const std::vector<std::string>& off_for) {
+    return CallScript(source, Dump(json(std::string(key))) + "," + Dump(json(off_for)));
 }
 
 std::string SuggestionsMessage(std::string_view text, const std::vector<Suggestion>& suggestions) {

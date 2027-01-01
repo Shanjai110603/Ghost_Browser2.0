@@ -53,6 +53,8 @@ const std::unordered_map<std::string_view, Command>& Names() {
         {"clearDownloads", Command::ClearDownloads},
         {"loadSettings", Command::LoadSettings},
         {"setSetting", Command::SetSetting},
+        {"setProtection", Command::SetProtection},
+        {"updateLists", Command::UpdateLists},
     };
     return names;
 }
@@ -177,6 +179,10 @@ std::optional<UiMessage> ParseUiMessage(std::string_view text) {
         case Command::SetSetting:
             if (!ReadText(doc, "name", msg.name) || !ReadText(doc, "text", msg.text)) return std::nullopt;
             break;
+        case Command::SetProtection:
+            // The site is named, so a click can't hit a page that just changed.
+            if (!ReadText(doc, "text", msg.text) || msg.text.empty() || !ReadBool(doc, "allow", msg.allow)) return std::nullopt;
+            break;
         case Command::Layout:
             if (!ReadInt(doc, "height", 0, 2000, n)) return std::nullopt;
             msg.height = static_cast<int>(n);
@@ -267,6 +273,7 @@ std::string SerializeUiState(const UiState& state) {
             {"audible", t.audible},
             {"muted", t.muted},
             {"zoom", t.zoom_percent},
+            {"blocked", t.blocked},
         });
     }
     json doc = {{"type", "state"},
@@ -274,6 +281,7 @@ std::string SerializeUiState(const UiState& state) {
                 {"active", state.model->active_id()},
                 {"permission", nullptr},
                 {"find", {{"matches", state.find_matches}, {"active", state.find_active}}},
+                {"protection", {{"site", state.protection_site}, {"on", state.protection_on}}},
                 {"bookmarked", state.bookmarked},
                 {"downloads", {{"active", state.downloads_active}, {"percent", state.downloads_percent}}}};
     if (state.permission)

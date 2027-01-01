@@ -8,6 +8,7 @@
 
 #include "app/com.h"
 #include "app/downloads.h"
+#include "app/privacy.h"
 #include "app/web_environment.h"
 #include "core/commands.h"
 #include "core/tab_model.h"
@@ -38,6 +39,7 @@ class TabHost {
 public:
     virtual HWND ParentWindow() = 0;
     virtual TabState* StateOf(TabId id) = 0;
+    virtual Privacy& PrivacyOf() = 0;
     virtual void TabChanged(TabId id) = 0;
     virtual void TabReady(TabId id) = 0;
     virtual void TabCloseRequested(TabId id) = 0;
@@ -75,6 +77,9 @@ public:
     void Find(const std::string& text);
     void FindMove(bool forward);
     void CloseFind();
+    // Registers the current protection script for the next page load, then runs
+    // `then`.
+    void RefreshScript(std::function<void()> then);
 
     void Place(const RECT& bounds, bool visible);
     void Focus();
@@ -93,6 +98,10 @@ public:
 private:
     void Ensure();
     void Setup(ICoreWebView2Controller* controller);
+    void Begin();
+    void EnterPage(const std::string& url);
+    void FilterRequest(ICoreWebView2WebResourceRequestedEventArgs* args);
+    void HideAds();
     void ListenToPage();
     void ListenToNavigation();
     void ListenToRequests();
@@ -119,6 +128,13 @@ private:
     std::shared_ptr<PopupRequest> pending_popup_;
     Security reported_security_ = Security::Unknown;
     bool find_listening_ = false;
+    std::wstring script_id_;
+    unsigned script_version_ = 0;
+    // The page being shown or loaded
+    std::string page_url_, page_host_;  // url without the part after '#'
+    UINT64 navigation_ = 0;             // the newest load
+    uint32_t page_flags_ = 0;
+    bool blocking_ = false;
 
     ComPtr<ICoreWebView2Controller> controller_;
     ComPtr<ICoreWebView2> webview_;

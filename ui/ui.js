@@ -27,7 +27,7 @@ const builtIn = tab => tab.page === 'newtab' || tab.page in PAGES;
 const RELOAD_ICON = $('reload-path').getAttribute('d');
 const STOP_ICON = 'm4 4 8 8M12 4l-8 8';
 
-let state = { tabs: [], active: 0, permission: null, find: { matches: 0, active: 0 }, bookmarked: false, downloads: { active: 0, percent: -1 } };
+let state = { tabs: [], active: 0, permission: null, protection: { site: '', on: true }, find: { matches: 0, active: 0 }, bookmarked: false, downloads: { active: 0, percent: -1 } };
 let editing = false;      // the user changed the address text
 let shownTab = 0;
 let shownPage = '';
@@ -133,6 +133,19 @@ function renderToolbar(tab) {
   $('forward').disabled = !tab.canGoForward;
   $('reload').disabled = builtIn(tab);
   const canBookmark = tab.mode === 'normal' && tab.page === 'web' && /^https?:/.test(tab.url);
+  const { site, on } = state.protection;
+  const count = tab.blocked > 999 ? '999+' : String(tab.blocked);
+  $('shield').hidden = !site;
+  $('shield').classList.toggle('off', !on);
+  $('shield').title = on ? `Protection is on. ${count} blocked on this page.` : 'Protection is off for this site.';
+  $('shield').setAttribute('aria-label', $('shield').title);
+  $('shield-count').textContent = on && tab.blocked ? count : '';
+  $('shield-title').textContent = `Protection is ${on ? 'on' : 'off'} for ${site}`;
+  $('shield-text').textContent = on ? `${count} ${tab.blocked === 1 ? 'request' : 'requests'} blocked on this page. If something looks broken, turn protection off for this site.`
+    : 'Ads and trackers can load here, and this site gets your real device readings.';
+  $('shield-toggle').textContent = on ? 'Turn off and reload' : 'Turn on and reload';
+  $('shield-toggle').className = on ? 'outline' : 'primary';
+  if (!site && !$('shield-panel').hidden) showShield(false);
   $('star').hidden = !canBookmark;
   $('star').setAttribute('aria-pressed', state.bookmarked);
   $('star').title = state.bookmarked ? 'Remove bookmark (Ctrl+D)' : 'Bookmark this page (Ctrl+D)';
@@ -176,12 +189,14 @@ function renderBars() {
   const ask = state.permission;
   $('permission').hidden = !ask;
   if (ask) {
-    const risky = ask.kind === 'riskyDownload';
-    $('permission-text').textContent = risky
+    const risky = ask.kind === 'riskyDownload', dns = ask.kind === 'dns';
+    $('permission-text').textContent = dns
+      ? 'Encrypted DNS can’t be reached, so websites won’t open. Use normal DNS until you restart the browser? Your network will then see which sites you look up.'
+      : risky
       ? `“${ask.detail}” from ${ask.origin || 'this page'} can run programs on your PC. Keep it only if you trust where it came from.`
       : `${ask.origin || 'This page'} wants to ${PERMISSIONS[ask.kind] ?? 'use a restricted feature'}.`;
-    $('permission-allow').textContent = risky ? 'Keep' : 'Allow once';
-    $('permission-deny').textContent = risky ? 'Discard' : 'Block';
+    $('permission-allow').textContent = dns ? 'Use normal DNS' : risky ? 'Keep' : 'Allow once';
+    $('permission-deny').textContent = dns ? 'Not now' : risky ? 'Discard' : 'Block';
   }
   const { matches, active: at } = state.find;
   $('find-count').textContent = !$('find-text').value ? '' : matches > 0 ? `${at} of ${matches}` : 'No matches';
@@ -211,7 +226,7 @@ function closeFind() {
 host.addEventListener('message', ({ data }) => {
   switch (data.type) {
     case 'state':
-      if (data.active !== state.active) { state = data; closeFind(); } else state = data;
+      if (data.active !== state.active) { state = data; closeFind(); showShield(false); } else state = data;
       render();
       break;
     case 'focusAddress': $('address').focus(); $('address').select(); break;
@@ -228,6 +243,9 @@ const clicks = {
   forward: () => send('forward'),
   reload: () => send(active()?.loading ? 'stop' : 'reload'),
   star: () => send('toggleBookmark'),
+  shield: () => showShield($('shield-panel').hidden),
+  'shield-settings': () => { showShield(false); send('openPage', { name: 'settings' }); },
+  'shield-toggle': () => { send('setProtection', { text: state.protection.site, allow: !state.protection.on }); showShield(false); },
   'downloads-button': () => send('openPage', { name: 'downloads' }),
   menu: () => send('menu'),
   zoom: () => send('zoomReset'),
@@ -330,9 +348,21 @@ document.addEventListener('contextmenu', e => e.preventDefault());
 document.addEventListener('dragover', e => e.preventDefault());
 document.addEventListener('drop', e => e.preventDefault());
 
+// The panel covers the top of the web page, like the suggestions.
+function showShield(open) {
+  if ($('shield-panel').hidden === !open) return;
+  $('shield-panel').hidden = !open;
+  $('shield').setAttribute('aria-expanded', open);
+  if (open) { closeSuggestions(); $('shield-toggle').focus(); }
+  reportLayout();
+}
+addEventListener('blur', () => showShield(false));
+document.addEventListener('pointerdown', e => { if (!e.target.closest('#shield-panel, #shield')) showShield(false); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('shield-panel').hidden) { showShield(false); send('focusPage'); } });
+
 // The browser places web pages below the toolbar, so it needs its height.
 function reportLayout() {
-  const overlay = $('suggestions').hidden ? 0 : Math.ceil($('suggestions').getBoundingClientRect().height);
+  const overlay = Math.max(...['suggestions', 'shield-panel'].map(id => $(id).hidden ? 0 : Math.ceil($(id).getBoundingClientRect().height)));
   send('layout', { height: Math.ceil($('chrome').getBoundingClientRect().height), overlay });
 }
 new ResizeObserver(reportLayout).observe($('chrome'));

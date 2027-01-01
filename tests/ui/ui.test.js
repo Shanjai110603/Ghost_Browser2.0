@@ -5,8 +5,8 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 const tab = (id, over = {}) => ({ id, mode: 'normal', page: 'web', url: `https://site${id}.test/`, host: `site${id}.test`, title: `Site ${id}`,
-  favicon: '', security: 'secure', loading: false, canGoBack: false, canGoForward: false, audible: false, muted: false, zoom: 100, ...over });
-const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permission: null, find: { matches: 0, active: 0 }, bookmarked: false, downloads: { active: 0, percent: -1 }, ...over });
+  favicon: '', security: 'secure', loading: false, canGoBack: false, canGoForward: false, audible: false, muted: false, zoom: 100, blocked: 0, ...over });
+const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permission: null, protection: { site: 'site1.test', on: true }, find: { matches: 0, active: 0 }, bookmarked: false, downloads: { active: 0, percent: -1 }, ...over });
 
 (async () => {
   const browser = await chromium.launch();
@@ -122,6 +122,25 @@ const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permi
   assert.match(await page.innerText('#permission-text'), /setup\.exe.*can run programs/);
   assert.equal(await page.innerText('#permission-allow'), 'Keep');
 
+  await push(page, state([tab(1)], 1, { permission: { request: 4, origin: '', kind: 'dns', detail: '' } }));
+  assert.match(await page.innerText('#permission-text'), /^Encrypted DNS/);
+
+  // Shield
+  await push(page, state([tab(1, { blocked: 7 })], 1));
+  await take(page, 'layout');
+  await page.click('#shield');
+  assert.match(await page.innerText('#shield-panel'), /on for site1\.test[^]*7 requests/);
+  assert.ok((await take(page, 'layout')).at(-1).overlay > 40, 'the panel covers the page');
+  await page.click('#shield-toggle');
+  assert.deepEqual(await take(page, 'setProtection'), [{ cmd: 'setProtection', text: 'site1.test', allow: false }]);
+  assert.equal(await page.isVisible('#shield-panel'), false);
+  await push(page, state([tab(1)], 1, { protection: { site: 'site1.test', on: false } }));
+  await page.click('#shield');
+  await page.press('#shield-toggle', 'Escape');
+  assert.equal(await page.isVisible('#shield-panel'), false);
+  await push(page, state([tab(1)], 1, { protection: { site: '', on: true } }));
+  assert.equal(await page.isVisible('#shield'), false);
+
   // History
   const built = (name, over = {}) => state([tab(1, { page: name, url: '', title: '' })], 1, over);
   await push(page, built('history'));
@@ -162,13 +181,19 @@ const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permi
 
   // Settings
   const settings = { type: 'settings', version: 'Ghost Browser 2.0', engines: [{ id: 'duckduckgo', name: 'DuckDuckGo' }, { id: 'brave', name: 'Brave Search' }],
-    values: { search: 'brave', restoreTabs: true, saveHistory: false, askDownload: false, historyDays: '30' } };
+    values: { search: 'brave', restoreTabs: true, saveHistory: false, askDownload: false, historyDays: '30', blockAds: true, fingerprint: true, dns: 'quad9' },
+    privacy: { listsUpdated: 0, rules: 137602, updating: false, dns: 'encrypted' } };
   await push(page, built('settings'));
   await push(page, settings);
   assert.equal(await page.inputValue('[data-setting=search]'), 'brave');
   assert.equal(await page.isChecked('[data-setting=saveHistory]'), false);
   await page.check('[data-setting=saveHistory]');
   assert.deepEqual(await take(page, 'setSetting'), [{ cmd: 'setSetting', name: 'saveHistory', text: 'true' }]);
+  assert.match(await page.innerText('#dns-status'), /^On\./);
+  await page.selectOption('[data-setting=dns]', 'system');
+  assert.deepEqual(await take(page, 'setSetting'), [{ cmd: 'setSetting', name: 'dns', text: 'system' }]);
+  await page.click('#lists-update');
+  assert.equal((await take(page, 'updateLists')).length, 1);
   await page.click('#clear-run');
   assert.deepEqual(await take(page, 'clearData'), [{ cmd: 'clearData', hours: 1, history: true, downloads: false, siteData: false, cache: true }]);
   await push(page, { type: 'notice', text: 'Done' });
@@ -184,7 +209,7 @@ const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permi
       const p = await open({ colorScheme: scheme });
       await push(p, state(demo, 4));
       await p.screenshot({ path: path.join(shots, `newtab-${scheme}.png`) });
-      await push(p, state([tab(1, { title: 'Example Domain', security: 'notSecure', loading: true, zoom: 125, canGoBack: true }), ...demo.slice(1)], 1, { permission: { request: 1, origin: 'https://meet.test', kind: 'camera' } }));
+      await push(p, state([tab(1, { title: 'Example Domain', security: 'notSecure', loading: true, zoom: 125, canGoBack: true, blocked: 12 }), ...demo.slice(1)], 1, { permission: { request: 1, origin: 'https://meet.test', kind: 'camera' } }));
       await p.evaluate(() => window.receive({ type: 'openFind' }));
       await p.locator('#chrome').screenshot({ path: path.join(shots, `toolbar-${scheme}.png`) });
       const show = async (name, message, over) => {

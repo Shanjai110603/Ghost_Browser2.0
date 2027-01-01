@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <commdlg.h>
+#include <netlistmgr.h>
 #include <shellapi.h>
 #include <shlobj.h>
 
@@ -24,6 +25,10 @@ namespace {
 
 constexpr size_t kHistoryPage = 100;
 constexpr size_t kMaxBookmarkFile = 64 * 1024 * 1024;
+
+// Spelled out, because not every SDK has them in a library.
+constexpr GUID kNetworkListManager = {0xDCB00C01, 0x570F, 0x4A9B, {0x8D, 0x69, 0x19, 0x9F, 0xDB, 0xA5, 0x72, 0x3B}};
+constexpr GUID kINetworkListManager = {0xDCB00000, 0x570F, 0x4A9B, {0x8D, 0x69, 0x19, 0x9F, 0xDB, 0xA5, 0x72, 0x3B}};
 
 int64_t Now() { return static_cast<int64_t>(std::time(nullptr)); }
 
@@ -113,15 +118,64 @@ bool BrowserWindow::ExecutePageCommand(const UiMessage& m) {
         case Command::SetSetting:
             if (!store_->SetSetting(m.name, m.text)) Notice("This setting could not be saved.");
             else if (m.name == "historyDays") store_->ExpireHistory(Now());
+            else if (m.name == "fingerprint") for (auto& [id, tab] : tabs_) tab->RefreshScript(nullptr);
+            else if (m.name == "dns") {
+                privacy_->DnsSettingChanged();
+                PageChanged("settings");
+            }
+            return true;
+        case Command::SetProtection: SetProtection(m.text, m.allow); return true;
+        case Command::UpdateLists:
+            privacy_->UpdateLists([this](bool ok) {
+                Notice(ok ? "Filter lists updated." : "The filter lists could not be updated. The current ones stay in use.");
+                PageChanged("settings");
+            });
+            PageChanged("settings");
             return true;
         default: return false;
     }
 }
 
+// ── Privacy ──────────────────────────────────────────────────
+
+void BrowserWindow::SetProtection(const std::string& site, bool on) {
+    const auto* state = model_.Active();
+    // The page may have changed since the button was drawn.
+    if (!state || state->page != PageKind::Web || privacy_->SiteOf(url::HostOf(state->url)) != site) return;
+    privacy_->SetProtected(state->mode, site, on);
+    for (auto& [id, tab] : tabs_)
+        tab->RefreshScript([this, id] {
+            if (id == model_.active_id())
+                if (auto* t = FindTab(id)) t->Reload(false);
+        });
+    ScheduleUpdate();
+}
+
+void BrowserWindow::AskForNormalDns() {
+    // Without any network the question would make no sense.
+    ComPtr<INetworkListManager> networks;
+    NLM_CONNECTIVITY connectivity{};
+    const bool offline = SUCCEEDED(CoCreateInstance(kNetworkListManager, nullptr, CLSCTX_ALL, kINetworkListManager, reinterpret_cast<void**>(networks.put()))) &&
+                         SUCCEEDED(networks->GetConnectivity(&connectivity)) && connectivity == NLM_CONNECTIVITY_DISCONNECTED;
+    const auto now = GetTickCount64();
+    const bool waiting = std::any_of(permissions_.begin(), permissions_.end(), [](const auto& r) { return r.prompt.kind == "dns"; });
+    if (offline || waiting || !privacy_->dns_encrypted() || !model_.Active() || (dns_asked_ && now - dns_asked_ < 10000)) return;
+    dns_asked_ = now;
+    PermissionRequest ask;
+    ask.tab = model_.active_id();
+    ask.prompt.kind = "dns";
+    ask.answer = [this](bool use) {
+        if (!use) return;
+        privacy_->UseNormalDnsForNow();
+        Post([this] { if (auto* tab = FindTab(model_.active_id())) tab->Reload(false); });
+    };
+    TabPermission(std::move(ask));
+}
+
 void BrowserWindow::SendSettings() {
     CoString runtime;
     GetAvailableCoreWebView2BrowserVersionString(nullptr, runtime.put());
-    SendToToolbar(SettingsMessage(store_->settings(), "Ghost Browser 2.0, WebView2 " + ToUtf8(runtime.str())));
+    SendToToolbar(SettingsMessage(store_->settings(), privacy_->status(), "Ghost Browser 2.0, WebView2 " + ToUtf8(runtime.str())));
 }
 
 // ── History ──────────────────────────────────────────────────
