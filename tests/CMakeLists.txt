@@ -1,4 +1,4 @@
-add_executable(ghost_core_tests core/test_core.cpp)
+add_executable(ghost_core_tests core/test_core.cpp core/test_store.cpp)
 target_link_libraries(ghost_core_tests PRIVATE ghost_core)
 add_executable(ghost_core_fuzz core/fuzz_core.cpp)
 target_link_libraries(ghost_core_fuzz PRIVATE ghost_core)

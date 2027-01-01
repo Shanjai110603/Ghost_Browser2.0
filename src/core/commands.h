@@ -18,7 +18,15 @@ enum class Command {
     ZoomIn, ZoomOut, ZoomReset,
     NextTab, PreviousTab, TabByIndex, LastTab,
     AnswerPermission, FullScreen, Quit,
+    Suggest, OpenUrl, OpenPage,
+    LoadHistory, RemoveHistory, ClearData,
+    LoadBookmarks, ToggleBookmark, EditBookmark, RemoveBookmark, ImportBookmarks, ExportBookmarks,
+    LoadDownloads, DownloadAction, ClearDownloads,
+    LoadSettings, SetSetting,
 };
+
+// What ClearData removes. Combined as bits.
+enum ClearFlags : int { kClearHistory = 1, kClearDownloads = 2, kClearSiteData = 4, kClearCache = 8 };
 
 struct UiMessage {
     Command command = Command::None;
@@ -26,9 +34,14 @@ struct UiMessage {
     uint32_t request = 0;
     int index = 0;
     int height = 0;
+    int overlay = 0;  // extra height drawn over the page
+    int flags = 0;    // ClearFlags
     bool allow = false;
+    bool background = false;
+    PageKind page = PageKind::NewTab;
     SecurityMode mode = SecurityMode::Normal;
     std::string text;
+    std::string name;
 };
 
 // Strict parser for messages from the toolbar page. Unknown commands, wrong
@@ -46,6 +59,7 @@ struct PermissionPrompt {
     uint32_t request = 0;
     std::string origin;
     std::string kind;
+    std::string detail{};  // file name for downloads
 };
 
 struct UiState {
@@ -53,6 +67,9 @@ struct UiState {
     std::optional<PermissionPrompt> permission;
     int find_matches = 0;
     int find_active = 0;
+    bool bookmarked = false;  // the active tab's address
+    int downloads_active = 0;
+    int downloads_percent = -1;  // -1 when unknown
 };
 // The full state message sent to the toolbar page.
 std::string SerializeUiState(const UiState& state);

@@ -114,6 +114,66 @@ void SelfTest::AddSteps() {
             renamed += L".delete";
             return !fs::exists(isolated_folder_, ec) && !fs::exists(renamed, ec);
         }, 60000},
+        {"history has Normal pages only", [=, this] { second_ = open(SecurityMode::Stealth, "https://www.iana.org/"); }, [=, this] {
+            auto* s = state(second_);
+            if (!s || s->loading || s->title.empty()) return false;
+            return window_.store_->History("example.com", 0, 10).size() == 1 && window_.store_->History("iana", 0, 10).empty();
+        }},
+        {"bookmark is added and refused in Stealth", [=, this] {
+            UiMessage m;
+            m.command = Command::ToggleBookmark;
+            window_.Execute(m);  // the Stealth tab is in front
+            window_.ActivateTab(first_);
+            window_.Execute(m);
+        }, [this] { return window_.store_->Bookmarks(10).size() == 1 && window_.store_->FindBookmark(kSite).has_value(); }},
+        {"suggestions appear above the page", [=, this] {
+            window_.CloseTab(second_);
+            UiMessage m;
+            m.command = Command::Layout;
+            m.height = window_.toolbar_height_;
+            m.overlay = 100;
+            window_.Execute(m);
+        }, [this] {
+            RECT bar{}, page{};
+            BOOL visible = FALSE;
+            auto* tab = window_.FindTab(first_);
+            GetWindowRect(window_.toolbar_, &bar);
+            const bool ok = tab && tab->GetPlacement(&page, &visible) && bar.bottom - bar.top > page.top && GetTopWindow(window_.hwnd_) == window_.toolbar_;
+            window_.overlay_height_ = 0;
+            window_.Layout();
+            return ok;
+        }},
+        {"download is saved and listed", [this] {
+            ScriptAsUser(first_, L"(() => { const a = document.createElement('a'); a.href = 'data:application/octet-stream,hello'; a.download = 'ghost-test.txt'; document.body.append(a); a.click(); })()");
+        }, [this] {
+            const auto list = window_.downloads_->List();
+            return list.size() == 1 && list[0].state == DownloadState::Done && list[0].row != 0 && ReadWholeFile(window_.download_folder_ / L"ghost-test.txt") == "hello";
+        }},
+        {"risky download waits for an answer", [this] {
+            ScriptAsUser(first_, L"(() => { const a = document.createElement('a'); a.href = 'data:application/octet-stream,echo'; a.download = 'ghost-test.bat'; document.body.append(a); a.click(); })()");
+        }, [this] {
+            std::error_code ec;
+            // Chromium may first ask whether this page may download again.
+            if (!window_.permissions_.empty() && window_.permissions_.front().prompt.kind == "downloads") {
+                auto first = std::move(window_.permissions_.front());
+                window_.permissions_.pop_front();
+                first.Answer(true);
+            }
+            return !window_.permissions_.empty() && window_.permissions_.front().prompt.kind == "riskyDownload" && !fs::exists(window_.download_folder_ / L"ghost-test.bat", ec);
+        }},
+        {"discarded download leaves no file", [this] { window_.DropPermissions(first_); }, [this] {
+            std::error_code ec;
+            return !fs::exists(window_.download_folder_ / L"ghost-test.bat", ec) && window_.downloads_->List().size() == 1;
+        }, 2000, true},
+        {"built-in pages open", [this] { for (const auto p : {PageKind::History, PageKind::Bookmarks, PageKind::Downloads, PageKind::Settings}) window_.OpenPage(p); }, [this] {
+            auto* s = window_.model_.Active();
+            return s && s->page == PageKind::Settings;
+        }},
+        {"clearing data removes history and cookies", [this] { window_.ClearData(0, kClearHistory | kClearSiteData); second_ = 0; }, [=, this] {
+            if (!second_ && GetTickCount64() - started_ > 3000) second_ = open(SecurityMode::Normal, kSite);
+            if (second_ && loaded(second_)) Script(second_, kShowCookie);
+            return second_ && title_is(second_, "cookie=");
+        }, 30000},
         {"Tor tab is refused", [=, this] { count_ = window_.model_.size(); open(SecurityMode::Tor, kSite); }, [this] { return window_.model_.size() == count_; }, 500, true},
         {"crashed page is shown and recovers", [this] {
             window_.ActivateTab(first_);

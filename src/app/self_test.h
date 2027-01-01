@@ -16,6 +16,12 @@ class SelfTest {
 public:
     SelfTest(BrowserWindow& window, std::filesystem::path report);
     void Start();
+    // Keeps test files out of the user's own Downloads folder.
+    void UseDownloadFolder(const std::filesystem::path& folder) {
+        std::error_code ec;
+        std::filesystem::create_directories(folder, ec);
+        window_.download_folder_ = folder;
+    }
     int exit_code() const { return finished_ && failures_ == 0 ? 0 : 1; }
 
 private:

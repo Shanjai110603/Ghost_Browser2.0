@@ -36,6 +36,23 @@ const std::unordered_map<std::string_view, Command>& Names() {
         {"closeFind", Command::CloseFind},
         {"zoomReset", Command::ZoomReset},
         {"answerPermission", Command::AnswerPermission},
+        {"suggest", Command::Suggest},
+        {"openUrl", Command::OpenUrl},
+        {"openPage", Command::OpenPage},
+        {"loadHistory", Command::LoadHistory},
+        {"removeHistory", Command::RemoveHistory},
+        {"clearData", Command::ClearData},
+        {"loadBookmarks", Command::LoadBookmarks},
+        {"toggleBookmark", Command::ToggleBookmark},
+        {"editBookmark", Command::EditBookmark},
+        {"removeBookmark", Command::RemoveBookmark},
+        {"importBookmarks", Command::ImportBookmarks},
+        {"exportBookmarks", Command::ExportBookmarks},
+        {"loadDownloads", Command::LoadDownloads},
+        {"downloadAction", Command::DownloadAction},
+        {"clearDownloads", Command::ClearDownloads},
+        {"loadSettings", Command::LoadSettings},
+        {"setSetting", Command::SetSetting},
     };
     return names;
 }
@@ -50,10 +67,29 @@ bool ReadInt(const json& doc, const char* key, int64_t min, int64_t max, int64_t
     return true;
 }
 
+bool ReadText(const json& doc, const char* key, std::string& out) {
+    const auto it = doc.find(key);
+    if (it == doc.end() || !it->is_string()) return false;
+    out = it->get<std::string>();
+    return out.size() <= kMaxText;
+}
+
+bool ReadBool(const json& doc, const char* key, bool& out) {
+    const auto it = doc.find(key);
+    if (it == doc.end() || !it->is_boolean()) return false;
+    out = it->get<bool>();
+    return true;
+}
+
 UiMessage Make(Command command, int index = 0) {
     UiMessage m;
     m.command = command;
     m.index = index;
+    return m;
+}
+UiMessage MakePage(PageKind page) {
+    auto m = Make(Command::OpenPage);
+    m.page = page;
     return m;
 }
 
@@ -95,16 +131,57 @@ std::optional<UiMessage> ParseUiMessage(std::string_view text) {
             break;
         }
         case Command::Navigate:
-        case Command::Find: {
-            const auto value = doc.find("text");
-            if (value == doc.end() || !value->is_string()) return std::nullopt;
-            msg.text = value->get<std::string>();
-            if (msg.text.size() > kMaxText) return std::nullopt;
+        case Command::Find:
+        case Command::Suggest:
+        case Command::RemoveHistory:
+            if (!ReadText(doc, "text", msg.text)) return std::nullopt;
+            break;
+        case Command::OpenUrl:
+            if (!ReadText(doc, "text", msg.text) || !url::IsWebUrl(msg.text) || !ReadBool(doc, "background", msg.background)) return std::nullopt;
+            break;
+        case Command::OpenPage: {
+            if (!ReadText(doc, "name", msg.name)) return std::nullopt;
+            const auto page = ParseBuiltInPage(msg.name);
+            if (!page) return std::nullopt;
+            msg.page = *page;
             break;
         }
+        case Command::LoadHistory:
+            if (!ReadText(doc, "text", msg.text) || !ReadInt(doc, "index", 0, 1000000, n)) return std::nullopt;
+            msg.index = static_cast<int>(n);
+            break;
+        case Command::LoadBookmarks:
+            if (!ReadInt(doc, "index", 1, 100000, n)) return std::nullopt;  // how many
+            msg.index = static_cast<int>(n);
+            break;
+        case Command::ClearData: {
+            if (!ReadInt(doc, "hours", 0, 24 * 366, n)) return std::nullopt;  // 0 means everything
+            msg.index = static_cast<int>(n);
+            bool history = false, downloads = false, site_data = false, cache = false;
+            if (!ReadBool(doc, "history", history) || !ReadBool(doc, "downloads", downloads) || !ReadBool(doc, "siteData", site_data) || !ReadBool(doc, "cache", cache))
+                return std::nullopt;
+            msg.flags = (history ? kClearHistory : 0) | (downloads ? kClearDownloads : 0) | (site_data ? kClearSiteData : 0) | (cache ? kClearCache : 0);
+            break;
+        }
+        case Command::EditBookmark:
+            if (!ReadText(doc, "text", msg.text) || !ReadText(doc, "name", msg.name)) return std::nullopt;
+            [[fallthrough]];
+        case Command::RemoveBookmark:
+            if (!ReadInt(doc, "request", 1, kMaxId, n)) return std::nullopt;
+            msg.request = static_cast<uint32_t>(n);
+            break;
+        case Command::DownloadAction:
+            if (!ReadText(doc, "name", msg.name) || !ReadInt(doc, "request", 1, kMaxId, n)) return std::nullopt;
+            msg.request = static_cast<uint32_t>(n);
+            break;
+        case Command::SetSetting:
+            if (!ReadText(doc, "name", msg.name) || !ReadText(doc, "text", msg.text)) return std::nullopt;
+            break;
         case Command::Layout:
             if (!ReadInt(doc, "height", 0, 2000, n)) return std::nullopt;
             msg.height = static_cast<int>(n);
+            if (!ReadInt(doc, "overlay", 0, 2000, n)) return std::nullopt;
+            msg.overlay = static_cast<int>(n);
             break;
         case Command::AnswerPermission: {
             if (!ReadInt(doc, "request", 1, kMaxId, n)) return std::nullopt;
@@ -142,6 +219,7 @@ std::optional<UiMessage> ShortcutFor(const KeyChord& k) {
             return m;
         }
         if (k.key == kPlus) return Make(Command::ZoomIn);
+        if (k.key == 'O') return MakePage(PageKind::Bookmarks);
         return std::nullopt;
     }
     if (k.ctrl) {
@@ -154,6 +232,9 @@ std::optional<UiMessage> ShortcutFor(const KeyChord& k) {
             case 'L': return Make(Command::FocusAddress);
             case 'R': return Make(Command::Reload);
             case 'F': return Make(Command::OpenFind);
+            case 'D': return Make(Command::ToggleBookmark);
+            case 'H': return MakePage(PageKind::History);
+            case 'J': return MakePage(PageKind::Downloads);
             case kTab: case kPageDown: return Make(Command::NextTab);
             case kPageUp: return Make(Command::PreviousTab);
             case kPlus: case kNumPlus: return Make(Command::ZoomIn);
@@ -192,11 +273,14 @@ std::string SerializeUiState(const UiState& state) {
                 {"tabs", tabs},
                 {"active", state.model->active_id()},
                 {"permission", nullptr},
-                {"find", {{"matches", state.find_matches}, {"active", state.find_active}}}};
+                {"find", {{"matches", state.find_matches}, {"active", state.find_active}}},
+                {"bookmarked", state.bookmarked},
+                {"downloads", {{"active", state.downloads_active}, {"percent", state.downloads_percent}}}};
     if (state.permission)
         doc["permission"] = {{"request", state.permission->request},
                              {"origin", state.permission->origin},
-                             {"kind", state.permission->kind}};
+                             {"kind", state.permission->kind},
+                             {"detail", state.permission->detail}};
     return doc.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 

@@ -1,0 +1,207 @@
+'use strict';
+// The built-in pages: history, bookmarks, downloads and settings. Shares the
+// helpers of ui.js. All website text is inserted as text, never as HTML.
+
+const el = (tag, className, text) => Object.assign(document.createElement(tag), { className: className ?? '', textContent: text ?? '' });
+const button = (label, className, onClick, name) => {
+  const b = el('button', className, label);
+  if (name) b.setAttribute('aria-label', `${label} ${name}`);
+  b.addEventListener('click', onClick);
+  return b;
+};
+const MAX_ROWS = 1000;
+let allBookmarks = [], lastDay = '', historyCount = 0;
+
+function loadPage(tab) {
+  switch (tab.page) {
+    case 'newtab': if (tab.mode === 'normal') send('loadBookmarks', { index: 8 }); else $('newtab-bookmarks').hidden = true; break;
+    case 'history': $('history-search').value = ''; loadHistory(); break;
+    case 'bookmarks': send('loadBookmarks', { index: 50000 }); break;
+    case 'downloads': send('loadDownloads'); break;
+    case 'settings': send('loadSettings'); break;
+  }
+}
+
+// Left click opens here, middle or Ctrl+click in a new tab behind this one.
+function link(item) {
+  const b = el('button', 'link');
+  b.title = item.url;
+  b.append(el('span', '', item.title || item.url), el('span', 'url', item.url));
+  b.addEventListener('click', e => e.ctrlKey ? send('openUrl', { text: item.url, background: true }) : send('navigate', { text: item.url }));
+  b.addEventListener('auxclick', e => { if (e.button === 1) send('openUrl', { text: item.url, background: true }); });
+  b.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
+  return b;
+}
+
+// ── History ──────────────────────────────────────────────────
+const loadHistory = (index = 0) => send('loadHistory', { text: $('history-search').value, index });
+const dayName = date => {
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(date).setHours(0, 0, 0, 0)) / 864e5);
+  return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : date.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+};
+function showHistory({ query, offset, items, more }) {
+  if (query !== $('history-search').value) return;  // an older search
+  const list = $('history-list');
+  if (offset === 0) { list.replaceChildren(); lastDay = ''; historyCount = 0; }
+  historyCount += items.length;
+  for (const item of items) {
+    const date = new Date(item.time * 1000);
+    const day = dayName(date);
+    if (day !== lastDay) { list.append(el('h2', '', day)); lastDay = day; }
+    const row = el('div', 'item');
+    row.append(el('span', 'time', date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })), link(item),
+      button('Remove', 'small', () => { send('removeHistory', { text: item.url }); row.remove(); historyCount--; }, item.title || item.url));
+    list.append(row);
+  }
+  if (!list.children.length) list.append(el('p', 'empty', query ? 'Nothing in your history matches.' : 'Pages you visit in Normal tabs appear here.'));
+  $('history-more').hidden = !more;
+}
+let searchTimer = 0;
+$('history-search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadHistory, 120); });
+$('history-more').addEventListener('click', () => loadHistory(historyCount));
+$('history-clear').addEventListener('click', () => send('openPage', { name: 'settings' }));
+
+// ── Bookmarks ────────────────────────────────────────────────
+function bookmarkRow(item) {
+  const row = el('div', 'item');
+  const show = () => row.replaceChildren(link(item), button('Edit', 'small', edit, item.title), button('Remove', 'small', () => send('removeBookmark', { request: item.id }), item.title));
+  const edit = () => {
+    const form = el('form');
+    const title = Object.assign(el('input'), { type: 'text', value: item.title, maxLength: 200, required: true });
+    const folder = Object.assign(el('input'), { type: 'text', value: item.folder, maxLength: 500, placeholder: 'Folder (optional)' });
+    title.setAttribute('aria-label', 'Name');
+    folder.setAttribute('aria-label', 'Folder');
+    const save = el('button', 'small outline', 'Save');
+    const cancel = Object.assign(button('Cancel', 'small', show), { type: 'button' });
+    form.append(title, folder, save, cancel);
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      if (title.value.trim()) send('editBookmark', { request: item.id, text: title.value.trim(), name: folder.value.trim() });
+    });
+    form.addEventListener('keydown', e => { if (e.key === 'Escape') show(); });
+    row.replaceChildren(form);
+    title.focus();
+  };
+  show();
+  return row;
+}
+function showBookmarks() {
+  const words = $('bookmarks-search').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = allBookmarks.filter(b => { const text = `${b.title} ${b.url} ${b.folder}`.toLowerCase(); return words.every(w => text.includes(w)); });
+  const rows = [];
+  let folder = '';
+  for (const item of found.slice(0, MAX_ROWS)) {
+    if (item.folder !== folder) { folder = item.folder; rows.push(el('h2', '', folder)); }
+    rows.push(bookmarkRow(item));
+  }
+  if (found.length > MAX_ROWS) rows.push(el('p', 'hint', `Showing the first ${MAX_ROWS} of ${found.length}. Search to find the others.`));
+  if (!found.length) rows.push(el('p', 'empty', words.length ? 'No bookmarks match.' : 'Press Ctrl+D on a page to bookmark it, or import bookmarks from another browser.'));
+  $('bookmarks-list').replaceChildren(...rows);
+}
+function showTiles(items) {
+  $('newtab-bookmarks').hidden = !items.length;
+  $('newtab-bookmarks').replaceChildren(...items.slice(0, 8).map(item => {
+    const b = el('button');
+    b.title = item.url;
+    b.append(el('strong', '', item.title), el('span', '', item.url.replace(/^https?:\/\/(www\.)?/, '').split('/')[0]));
+    b.addEventListener('click', e => e.ctrlKey ? send('openUrl', { text: item.url, background: true }) : send('navigate', { text: item.url }));
+    return b;
+  }));
+}
+$('bookmarks-search').addEventListener('input', showBookmarks);
+$('bookmarks-import').addEventListener('click', () => send('importBookmarks'));
+$('bookmarks-export').addEventListener('click', () => send('exportBookmarks'));
+
+// ── Downloads ────────────────────────────────────────────────
+function size(bytes) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (bytes >= 1000 && i < units.length - 1) { bytes /= 1024; i++; }
+  return `${i && bytes < 10 ? bytes.toFixed(1) : Math.round(bytes)} ${units[i]}`;
+}
+const downloadRows = new Map();
+function showDownloads(items) {
+  const list = $('downloads-list');
+  list.querySelector('.empty')?.remove();
+  const gone = new Set(downloadRows.keys());
+  items.forEach((d, i) => {
+    gone.delete(d.id);
+    let row = downloadRows.get(d.id);
+    if (!row) {
+      const info = el('div', 'info');
+      info.append(el('div', 'name'), el('div', 'status'), Object.assign(el('progress'), { max: 100 }));
+      const box = el('div', 'item download');
+      const actions = el('div');
+      box.append(info, actions);
+      row = { box, actions, state: '' };
+      downloadRows.set(d.id, row);
+    }
+    if (list.children[i] !== row.box) list.insertBefore(row.box, list.children[i] ?? null);
+    const [name, status, progress] = row.box.firstChild.children;
+    const running = d.state === 'active' || d.state === 'paused';
+    const amount = d.total > 0 ? `${size(d.received)} of ${size(d.total)}` : size(d.received);
+    const text = { active: amount, paused: `Paused, ${amount}`, done: size(d.received), cancelled: 'Cancelled', failed: 'Failed' }[d.state];
+    name.textContent = d.name;
+    status.textContent = [text, d.from, d.mode === 'normal' ? '' : 'Private tab'].filter(Boolean).join(' · ');
+    progress.hidden = !running;
+    if (d.total > 0) progress.value = Math.min(100, d.received / d.total * 100); else progress.removeAttribute('value');
+    // Rebuilt only when the state changes, so a click never misses.
+    if (row.state !== d.state) {
+      row.state = d.state;
+      const act = (label, action) => button(label, 'small', () => send('downloadAction', { request: d.id, name: action }), d.name);
+      row.actions.replaceChildren(...{
+        active: [act('Pause', 'pause'), act('Cancel', 'cancel')],
+        paused: [act('Resume', 'resume'), act('Cancel', 'cancel')],
+        done: [act('Open', 'open'), act('Show in folder', 'show'), act('Remove from list', 'remove')],
+      }[d.state] ?? [act('Remove from list', 'remove')]);
+    }
+  });
+  for (const id of gone) { downloadRows.get(id).box.remove(); downloadRows.delete(id); }
+  if (!items.length) list.append(el('p', 'empty', 'Files you download appear here.'));
+  $('downloads-clear').disabled = !items.some(d => d.state !== 'active' && d.state !== 'paused');
+}
+$('downloads-clear').addEventListener('click', () => send('clearDownloads'));
+
+// ── Settings ─────────────────────────────────────────────────
+function showSettings({ engines, values, version }) {
+  document.querySelector('[data-setting=search]').replaceChildren(...engines.map(e => Object.assign(el('option', '', e.name), { value: e.id })));
+  for (const input of document.querySelectorAll('[data-setting]')) {
+    const value = values[input.dataset.setting];
+    if (input.type === 'checkbox') input.checked = value; else input.value = value;
+  }
+  $('version').textContent = version;
+}
+for (const input of document.querySelectorAll('[data-setting]'))
+  input.addEventListener('change', () => send('setSetting', { name: input.dataset.setting, text: String(input.type === 'checkbox' ? input.checked : input.value) }));
+$('clear-run').addEventListener('click', () => {
+  const picked = { history: $('clear-history').checked, downloads: $('clear-downloads').checked, siteData: $('clear-site-data').checked, cache: $('clear-cache').checked };
+  if (!Object.values(picked).some(Boolean)) return showNotice('Choose what to clear first.');
+  $('clear-run').disabled = true;
+  send('clearData', { hours: Number($('clear-hours').value), ...picked });
+});
+
+// ── Messages ─────────────────────────────────────────────────
+let noticeTimer = 0;
+function showNotice(text) {
+  $('notice').textContent = text;
+  $('notice').hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 5000);
+}
+function pageMessage(data) {
+  const tab = active();
+  switch (data.type) {
+    case 'history': showHistory(data); break;
+    case 'bookmarks':
+      if (tab?.page === 'newtab' && tab.mode === 'normal') showTiles(data.items);
+      if (tab?.page === 'bookmarks') { allBookmarks = data.items; showBookmarks(); }
+      break;
+    case 'downloads': showDownloads(data.items); break;
+    case 'settings': showSettings(data); break;
+    case 'notice': $('clear-run').disabled = false; showNotice(data.text); break;
+    case 'changed': if (tab?.page === data.what) { if (data.what === 'history') loadHistory(); else loadPage(tab); } break;
+  }
+}
+
+addEventListener('resize', render);
+send('ready');

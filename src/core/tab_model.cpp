@@ -23,8 +23,18 @@ std::string_view PageKindName(PageKind k) {
         case PageKind::NewTab: return "newtab";
         case PageKind::Web: return "web";
         case PageKind::Crashed: return "crashed";
+        case PageKind::History: return "history";
+        case PageKind::Bookmarks: return "bookmarks";
+        case PageKind::Downloads: return "downloads";
+        case PageKind::Settings: return "settings";
     }
     return "web";
+}
+
+std::optional<PageKind> ParseBuiltInPage(std::string_view name) {
+    for (const auto k : {PageKind::History, PageKind::Bookmarks, PageKind::Downloads, PageKind::Settings})
+        if (PageKindName(k) == name) return k;
+    return std::nullopt;
 }
 
 Security ParseSecurityEvent(std::string_view text) {

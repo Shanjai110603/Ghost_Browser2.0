@@ -4,14 +4,17 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 
 #include "app/com.h"
+#include "app/downloads.h"
 #include "app/tab.h"
 #include "app/web_environment.h"
 #include "app/win_util.h"
 #include "core/commands.h"
 #include "core/session.h"
+#include "core/store.h"
 #include "core/tab_model.h"
 
 namespace ghost::app {
@@ -34,6 +37,9 @@ public:
 private:
     friend class SelfTest;
 
+    static constexpr UINT_PTR kSaveTimer = 1, kJanitorTimer = 2, kDownloadTimer = 3;
+
+    static LRESULT CALLBACK ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT Handle(UINT msg, WPARAM wp, LPARAM lp);
     void Shutdown();
@@ -54,6 +60,22 @@ private:
     void Layout();
 
     void Execute(const UiMessage& message);
+
+    // Built-in pages, in browser_pages.cpp
+    bool ExecutePageCommand(const UiMessage& message);
+    void OpenPage(PageKind page);
+    void Notice(const std::string& text);
+    void PageChanged(const char* name);
+    void SendSettings();
+    void ClearData(int hours, int flags);
+    void ImportBookmarks();
+    void ExportBookmarks();
+    void AcceptDownload(TabId id, const std::shared_ptr<DownloadRequest>& request);
+    void RunDownloadAction(uint32_t id, const std::string& action);
+    void DownloadsChanged();
+    void ReleaseDrainedTab(TabId id);
+    bool ConfirmClose();
+
     void ShowMainMenu();
     void ShowTabMenu(TabId id);
 
@@ -77,6 +99,9 @@ private:
     void TabCloseRequested(TabId id) override;
     void TabPopup(TabId opener, std::shared_ptr<PopupRequest> request) override;
     void TabPermission(PermissionRequest request) override;
+    void TabDownload(TabId id, std::shared_ptr<DownloadRequest> request) override;
+    void TabVisited(TabId id) override;
+    void TabTitled(TabId id) override;
     void TabNavigated(TabId id) override { DropPermissions(id); }
     void TabFullScreen(TabId id, bool on) override;
     void TabFindResult(TabId id, int matches, int active) override;
@@ -85,7 +110,9 @@ private:
 
     HINSTANCE instance_;
     HWND hwnd_ = nullptr;
+    HWND toolbar_ = nullptr;  // holds the toolbar page, always above the tabs
     bool closing_ = false;
+    bool asking_to_close_ = false;
 
     std::deque<std::function<void()>> tasks_;
     // Shared with Isolated environments, which may outlive this window briefly.
@@ -94,6 +121,12 @@ private:
     std::shared_ptr<WebEnvironment> main_environment_;
     std::shared_ptr<WebEnvironment> ui_environment_;
     std::map<TabId, std::unique_ptr<Tab>> tabs_;
+    std::map<TabId, std::unique_ptr<Tab>> draining_;  // closed, but still downloading
+    std::set<TabId> popups_;                          // opened by a page
+    std::unique_ptr<Store> store_;
+    std::unique_ptr<DownloadManager> downloads_;
+    std::filesystem::path download_folder_;  // replaces the user's folder in the self test
+    bool downloads_dirty_ = false;
 
     ComPtr<ICoreWebView2Controller> ui_controller_;
     ComPtr<ICoreWebView2> ui_;
@@ -102,6 +135,7 @@ private:
     bool save_scheduled_ = false;
     int ui_failures_ = 0;
     int toolbar_height_ = 88;  // CSS pixels, reported by the toolbar page
+    int overlay_height_ = 0;   // suggestions drawn over the web page
     std::string focus_when_ready_;
 
     std::deque<PermissionRequest> permissions_;

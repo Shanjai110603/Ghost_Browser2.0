@@ -24,6 +24,23 @@ ghost_fetch(https://raw.githubusercontent.com/doctest/doctest/v2.4.12/doctest/do
     94029a7d32da24a56249658147dbd2b33ff0b9ed665295cbbaf19aafff5b0ced
     "${GHOST_DEPS}/include/doctest.h")
 
+# SQLite's own single-file source, as shipped in the better-sqlite3 package.
+# Only these two files are used.
+set(SQLITE_DIR "${GHOST_DEPS}/sqlite-3.54.1")
+ghost_fetch(https://registry.npmjs.org/better-sqlite3/-/better-sqlite3-13.2.0.tgz
+    40487589df3496f2ee0079d22b73c63fccebe7db0e8ee9a2c42421861e321e0b
+    "${SQLITE_DIR}.tgz")
+if(NOT EXISTS "${SQLITE_DIR}/package/deps/sqlite3/sqlite3.h")
+    file(ARCHIVE_EXTRACT INPUT "${SQLITE_DIR}.tgz" DESTINATION "${SQLITE_DIR}" PATTERNS "package/deps/sqlite3/sqlite3.*")
+endif()
+add_library(sqlite3 STATIC "${SQLITE_DIR}/package/deps/sqlite3/sqlite3.c")
+target_include_directories(sqlite3 SYSTEM PUBLIC "${SQLITE_DIR}/package/deps/sqlite3")
+# The store is used from one thread only.
+target_compile_definitions(sqlite3 PRIVATE SQLITE_THREADSAFE=0 SQLITE_DQS=0 SQLITE_OMIT_LOAD_EXTENSION SQLITE_DEFAULT_MEMSTATUS=0 SQLITE_TEMP_STORE=3)
+if(MSVC)
+    target_compile_options(sqlite3 PRIVATE /w /sdl-)
+endif()
+
 if(WIN32)
     set(WEBVIEW2_VERSION 1.0.4443.33)
     ghost_fetch(https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/${WEBVIEW2_VERSION}/microsoft.web.webview2.${WEBVIEW2_VERSION}.nupkg

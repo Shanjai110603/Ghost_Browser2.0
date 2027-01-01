@@ -19,8 +19,12 @@ enum class PageKind : uint8_t {
     NewTab,   // drawn by the browser UI
     Web,      // the tab's own WebView
     Crashed,  // drawn by the browser UI
+    // Built-in pages, also drawn by the browser UI. Always in Normal tabs.
+    History, Bookmarks, Downloads, Settings,
 };
 std::string_view PageKindName(PageKind k);
+// One of the four built-in pages, by name.
+std::optional<PageKind> ParseBuiltInPage(std::string_view name);
 
 struct TabState {
     TabId id = 0;

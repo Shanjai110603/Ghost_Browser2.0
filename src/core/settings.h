@@ -1,0 +1,27 @@
+#pragma once
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace ghost {
+
+struct SearchEngine {
+    std::string_view id, name, url;  // "%s" in the URL is replaced by the query
+};
+std::span<const SearchEngine> SearchEngines();
+
+struct Settings {
+    std::string search = "duckduckgo";
+    bool restore_tabs = true;
+    bool save_history = true;
+    bool ask_download = false;
+    int history_days = 90;  // 0 keeps history until it is deleted by hand
+
+    std::string_view SearchUrl() const;
+};
+
+// Changes one setting. Returns false, changing nothing, for unknown names or
+// values. Used for both the settings page and the saved file.
+bool ApplySetting(Settings& settings, std::string_view name, std::string_view value);
+
+}  // namespace ghost

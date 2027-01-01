@@ -125,6 +125,7 @@ void Tab::ListenToPage() {
         CoString title;
         view->get_DocumentTitle(title.put());
         if (auto* state = host_.StateOf(id_)) state->title = ToUtf8(title.str().substr(0, 512));
+        host_.TabTitled(id_);
         host_.TabChanged(id_);
     })), &token);
 
@@ -185,7 +186,7 @@ void Tab::ListenToNavigation() {
         host_.TabChanged(id_);
     })), &token);
 
-    webview_->add_SourceChanged(GHOST_CALLBACK(ICoreWebView2SourceChangedEventHandler, Guard([this](ICoreWebView2* view, ICoreWebView2SourceChangedEventArgs*) {
+    webview_->add_SourceChanged(GHOST_CALLBACK(ICoreWebView2SourceChangedEventHandler, Guard([this](ICoreWebView2* view, ICoreWebView2SourceChangedEventArgs* args) {
         CoString source;
         view->get_Source(source.put());
         if (auto* state = host_.StateOf(id_)) {
@@ -193,12 +194,16 @@ void Tab::ListenToNavigation() {
             if (url::OriginOf(next) != url::OriginOf(state->url)) state->favicon.clear();
             state->url = std::move(next);
         }
+        // Pages that change their address without loading a new document.
+        BOOL new_document = TRUE;
+        args->get_IsNewDocument(&new_document);
+        if (!new_document) host_.TabVisited(id_);
         host_.TabChanged(id_);
     })), &token);
 
     webview_->add_HistoryChanged(GHOST_CALLBACK(ICoreWebView2HistoryChangedEventHandler, Guard([this](ICoreWebView2*, IUnknown*) { RefreshHistory(); })), &token);
 
-    webview_->add_NavigationCompleted(GHOST_CALLBACK(ICoreWebView2NavigationCompletedEventHandler, Guard([this](ICoreWebView2* view, ICoreWebView2NavigationCompletedEventArgs*) {
+    webview_->add_NavigationCompleted(GHOST_CALLBACK(ICoreWebView2NavigationCompletedEventHandler, Guard([this](ICoreWebView2* view, ICoreWebView2NavigationCompletedEventArgs* args) {
         // A cancelled load or a download leaves the previous page in place.
         CoString source;
         view->get_Source(source.put());
@@ -207,6 +212,9 @@ void Tab::ListenToNavigation() {
             state->url = ToUtf8(source.str());
             state->security = reported_security_;
         }
+        BOOL success = FALSE;
+        args->get_IsSuccess(&success);
+        if (success) host_.TabVisited(id_);
         host_.TabChanged(id_);
     })), &token);
 }
@@ -240,9 +248,32 @@ void Tab::ListenToRequests() {
         request.tab = id_;
         request.prompt.origin = url::OriginOf(ToUtf8(uri.str()));
         request.prompt.kind = name;
-        request.args = args;
-        if (SUCCEEDED(args->GetDeferral(request.deferral.put()))) host_.TabPermission(std::move(request));
+        ComPtr<ICoreWebView2Deferral> deferral;
+        if (FAILED(args->GetDeferral(deferral.put()))) return;
+        request.answer = [args = ComPtr<ICoreWebView2PermissionRequestedEventArgs>(args), deferral](bool allow) {
+            args->put_State(allow ? COREWEBVIEW2_PERMISSION_STATE_ALLOW : COREWEBVIEW2_PERMISSION_STATE_DENY);
+            deferral->Complete();
+        };
+        host_.TabPermission(std::move(request));
     })), &token);
+
+    if (const auto view4 = GHOST_QUERY(ICoreWebView2_4, webview_.get())) {
+        view4->add_DownloadStarting(GHOST_CALLBACK(ICoreWebView2DownloadStartingEventHandler, Guard([this](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args) {
+            args->put_Handled(TRUE);  // the browser has its own list
+            auto request = std::make_shared<DownloadRequest>();
+            request->args = args;
+            CoString path, uri;
+            if (FAILED(args->GetDeferral(request->deferral.put())) || FAILED(args->get_DownloadOperation(request->operation.put())) ||
+                FAILED(args->get_ResultFilePath(path.put()))) {
+                args->put_Cancel(TRUE);
+                return;
+            }
+            request->operation->get_Uri(uri.put());
+            request->path = path.str();
+            request->url = ToUtf8(uri.str());
+            host_.TabDownload(id_, std::move(request));
+        })), &token);
+    }
 }
 
 void Tab::ListenToSecurity() {
@@ -389,6 +420,12 @@ void Tab::Place(const RECT& bounds, bool visible) {
     if (!controller_) return;
     if (visible) controller_->put_Bounds(bounds);
     controller_->put_IsVisible(visible ? TRUE : FALSE);
+}
+
+void Tab::Drain() {
+    Place({}, false);
+    if (const auto view8 = GHOST_QUERY(ICoreWebView2_8, webview_.get())) view8->put_IsMuted(TRUE);
+    if (webview_) webview_->Navigate(L"about:blank");
 }
 
 void Tab::Focus() { if (controller_) controller_->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); }

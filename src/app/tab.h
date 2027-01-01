@@ -4,8 +4,10 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "app/com.h"
+#include "app/downloads.h"
 #include "app/web_environment.h"
 #include "core/commands.h"
 #include "core/tab_model.h"
@@ -20,16 +22,13 @@ struct PopupRequest {
     ~PopupRequest() { if (deferral) deferral->Complete(); }
 };
 
+// A question shown above the page. Every way out of it calls Answer once.
 struct PermissionRequest {
     TabId tab = 0;
     PermissionPrompt prompt;
-    ComPtr<ICoreWebView2PermissionRequestedEventArgs> args;
-    ComPtr<ICoreWebView2Deferral> deferral;
+    std::function<void(bool)> answer;
     void Answer(bool allow) {
-        if (!deferral) return;
-        args->put_State(allow ? COREWEBVIEW2_PERMISSION_STATE_ALLOW : COREWEBVIEW2_PERMISSION_STATE_DENY);
-        deferral->Complete();
-        deferral.reset();
+        if (const auto call = std::exchange(answer, nullptr)) call(allow);
     }
 };
 
@@ -44,6 +43,9 @@ public:
     virtual void TabCloseRequested(TabId id) = 0;
     virtual void TabPopup(TabId opener, std::shared_ptr<PopupRequest> request) = 0;
     virtual void TabPermission(PermissionRequest request) = 0;
+    virtual void TabDownload(TabId id, std::shared_ptr<DownloadRequest> request) = 0;
+    virtual void TabVisited(TabId id) = 0;
+    virtual void TabTitled(TabId id) = 0;
     virtual void TabNavigated(TabId id) = 0;
     virtual void TabFullScreen(TabId id, bool on) = 0;
     virtual void TabFindResult(TabId id, int matches, int active) = 0;
@@ -80,6 +82,8 @@ public:
     bool GetPlacement(RECT* bounds, BOOL* visible) const;
     // Drops the WebView after its process died. The next Navigate recreates it.
     void Reset();
+    // Empties the page but keeps the WebView, so its downloads can finish.
+    void Drain();
 
     bool ready() const { return static_cast<bool>(webview_); }
     ICoreWebView2* webview() const { return webview_.get(); }

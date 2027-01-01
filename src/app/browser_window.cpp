@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <iterator>
 #include <string_view>
 #include <utility>
@@ -17,7 +18,7 @@ namespace ghost::app {
 namespace {
 
 constexpr UINT kTaskMessage = WM_APP + 1;
-constexpr UINT_PTR kSaveTimer = 1, kJanitorTimer = 2;
+constexpr wchar_t kToolbarClass[] = L"GhostBrowserToolbar";
 constexpr size_t kMaxWaitingPermissions = 4;
 // The .invalid domain can never exist, and requests for it are answered from
 // the executable before they reach the network.
@@ -32,6 +33,7 @@ bool IsUiUrl(const std::wstring& url) { return url.starts_with(kUiOrigin); }
 enum MenuItem : UINT {
     kMenuNewTab = 1, kMenuStealth, kMenuIsolated, kMenuReopen, kMenuFind, kMenuPrint, kMenuZoomIn, kMenuZoomOut,
     kMenuFullScreen, kMenuDevTools, kMenuQuit, kMenuReload, kMenuDuplicate, kMenuMute, kMenuClose, kMenuCloseOthers,
+    kMenuHistory, kMenuBookmarks, kMenuDownloads, kMenuSettings,
 };
 
 UINT Popup(HWND hwnd, HMENU menu, POINT at, UINT align) {
@@ -46,6 +48,11 @@ BrowserWindow::BrowserWindow(HINSTANCE instance) : instance_(instance), janitor_
     janitor_->SweepAll();
     main_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"profile");
     ui_environment_ = std::make_shared<WebEnvironment>(DataFolder() / L"ui");
+    store_ = Store::Open(DataFolder() / L"ghost.db");
+    if (store_->was_damaged()) Log("The database was damaged and has been replaced");
+    if (store_->in_memory()) Log("The database could not be opened");
+    store_->ExpireHistory(static_cast<int64_t>(std::time(nullptr)));
+    downloads_ = std::make_unique<DownloadManager>(*store_, [this] { DownloadsChanged(); }, [this](TabId id) { ReleaseDrainedTab(id); });
 }
 
 BrowserWindow::~BrowserWindow() = default;
@@ -60,11 +67,21 @@ bool BrowserWindow::Create(int show) {
     wc.hbrBackground = CreateSolidBrush(SystemUsesDarkMode() ? RGB(27, 31, 36) : RGB(248, 249, 251));
     wc.lpszClassName = kWindowClass;
     if (!RegisterClassExW(&wc)) return false;
+    WNDCLASSEXW bar{};
+    bar.cbSize = sizeof(bar);
+    bar.lpfnWndProc = ToolbarProc;
+    bar.hInstance = instance_;
+    bar.hCursor = wc.hCursor;
+    bar.hbrBackground = wc.hbrBackground;
+    bar.lpszClassName = kToolbarClass;
+    if (!RegisterClassExW(&bar)) return false;
     const UINT dpi = GetDpiForSystem();
     const auto scaled = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
     if (!CreateWindowExW(0, kWindowClass, L"Ghost Browser", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
                          scaled(1280), scaled(820), nullptr, nullptr, instance_, this))
         return false;
+    toolbar_ = CreateWindowExW(0, kToolbarClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0, hwnd_, nullptr, instance_, this);
+    if (!toolbar_) return false;
     const BOOL dark = SystemUsesDarkMode() ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd_, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
     ShowWindow(hwnd_, show);
@@ -74,7 +91,7 @@ bool BrowserWindow::Create(int show) {
 }
 
 void BrowserWindow::Start(const std::string& url, bool restore) {
-    if (restore) {
+    if (restore && store_->settings().restore_tabs) {
         const auto session = ParseSession(ReadWholeFile(DataFolder() / L"session.json"));
         TabId active = 0;
         for (size_t i = 0; i < session.tabs.size(); ++i) {
@@ -102,6 +119,16 @@ LRESULT CALLBACK BrowserWindow::WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
     }
     if (auto* self = reinterpret_cast<BrowserWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA))) return self->Handle(msg, wp, lp);
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+LRESULT CALLBACK BrowserWindow::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams));
+    auto* self = reinterpret_cast<BrowserWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_SETFOCUS && self && self->ui_controller_) {
+        self->ui_controller_->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        return 0;
+    }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
@@ -159,15 +186,29 @@ LRESULT BrowserWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
                 SaveSession();
             } else if (wp == kJanitorTimer) {
                 janitor_->Work();
+            } else if (wp == kDownloadTimer) {
+                KillTimer(hwnd_, kDownloadTimer);
+                downloads_dirty_ = false;
+                PageChanged("downloads");
+                ScheduleUpdate();
             }
             return 0;
         case WM_ENDSESSION:
             if (wp) SaveSession();
             return 0;
-        case WM_CLOSE:
+        case WM_CLOSE: {
+            if (asking_to_close_) return 0;
+            asking_to_close_ = true;
+            const bool close = ConfirmClose();
+            asking_to_close_ = false;
+            if (!close) {
+                if (model_.empty()) OpenPage(PageKind::Downloads);
+                return 0;
+            }
             SaveSession();
             DestroyWindow(hwnd_);
             return 0;
+        }
         case WM_DESTROY:
             Shutdown();
             PostQuitMessage(0);
@@ -183,6 +224,8 @@ void BrowserWindow::Shutdown() {
     tasks_.clear();
     for (auto& request : permissions_) request.Answer(false);
     permissions_.clear();
+    downloads_->CancelAll();
+    draining_.clear();
     tabs_.clear();  // closes every page; Isolated folders go to the janitor
     ui_.reset();
     if (const auto controller = std::exchange(ui_controller_, {})) controller->Close();
@@ -211,7 +254,7 @@ void BrowserWindow::RunTasks() {
 // ── Toolbar ──────────────────────────────────────────────────
 
 void BrowserWindow::CreateToolbar() {
-    ui_environment_->CreateController(hwnd_, true, [this](HRESULT hr, ICoreWebView2Controller* controller) {
+    ui_environment_->CreateController(toolbar_, true, [this](HRESULT hr, ICoreWebView2Controller* controller) {
         if (closing_) {
             if (controller) controller->Close();
             return;
@@ -342,6 +385,9 @@ void BrowserWindow::Update() {
     }
     state.find_matches = find_matches_;
     state.find_active = find_active_;
+    if (const auto* tab = model_.Active(); tab && tab->mode == SecurityMode::Normal && tab->page == PageKind::Web) state.bookmarked = store_->FindBookmark(tab->url).has_value();
+    state.downloads_active = downloads_->running();
+    state.downloads_percent = downloads_->percent();
     SendToToolbar(SerializeUiState(state));
 
     const auto* active = model_.Active();
@@ -368,9 +414,13 @@ void BrowserWindow::Layout() {
     for (auto& [id, other] : tabs_)
         if (other.get() != tab || !page) other->Place({}, false);
     if (page) tab->Place({0, top, client.right, client.bottom}, true);
+    // The toolbar page fills the window when it draws the page itself.
+    // Suggestions cover part of the web page instead of pushing it down.
+    const LONG overlay = static_cast<LONG>(std::ceil(overlay_height_ * scale));
+    const LONG height = page ? std::min<LONG>(top + overlay, client.bottom) : client.bottom;
+    SetWindowPos(toolbar_, HWND_TOP, 0, 0, client.right, height, SWP_NOACTIVATE | (hide_toolbar ? SWP_HIDEWINDOW : SWP_SHOWWINDOW));
     if (ui_controller_) {
-        // The toolbar page fills the window when it draws the page itself.
-        if (!hide_toolbar) ui_controller_->put_Bounds({0, 0, client.right, page ? top : client.bottom});
+        if (!hide_toolbar) ui_controller_->put_Bounds({0, 0, client.right, height});
         ui_controller_->put_IsVisible(hide_toolbar ? FALSE : TRUE);
     }
 }
@@ -378,7 +428,7 @@ void BrowserWindow::Layout() {
 // ── Commands ─────────────────────────────────────────────────
 
 void BrowserWindow::Execute(const UiMessage& m) {
-    if (closing_) return;
+    if (closing_ || ExecutePageCommand(m)) return;
     Tab* tab = FindTab(m.tab ? m.tab : model_.active_id());
     switch (m.command) {
         case Command::Ready:
@@ -387,7 +437,9 @@ void BrowserWindow::Execute(const UiMessage& m) {
             if (!focus_when_ready_.empty()) FocusToolbar(std::exchange(focus_when_ready_, {}).c_str());
             break;
         case Command::Layout:
+            if (toolbar_height_ == m.height && overlay_height_ == m.overlay) break;
             toolbar_height_ = m.height;
+            overlay_height_ = m.overlay;
             Layout();
             break;
         case Command::NewTab: OpenTab(m.mode, "", true); break;
@@ -403,7 +455,7 @@ void BrowserWindow::Execute(const UiMessage& m) {
             if (const auto last = model_.PopClosed(); last && url::IsWebUrl(*last)) OpenTab(SecurityMode::Normal, *last, true);
             break;
         case Command::Navigate: {
-            const auto target = url::ResolveInput(m.text);
+            const auto target = url::ResolveInput(m.text, store_->settings().SearchUrl());
             if (!tab || (target.kind != url::InputKind::Navigate && target.kind != url::InputKind::Search)) break;
             tab->Navigate(target.url);
             tab->Focus();
@@ -458,7 +510,7 @@ void BrowserWindow::Execute(const UiMessage& m) {
             else SetFullScreen(!full_screen_);
             break;
         case Command::Quit: PostMessageW(hwnd_, WM_CLOSE, 0, 0); break;
-        case Command::None: break;
+        default: break;
     }
 }
 
@@ -471,6 +523,10 @@ void BrowserWindow::ShowMainMenu() {
     AppendMenuW(menu, MF_STRING, kMenuIsolated, L"New Isolated tab");
     AppendMenuW(menu, MF_STRING, kMenuReopen, L"Reopen closed tab\tCtrl+Shift+T");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kMenuHistory, L"History\tCtrl+H");
+    AppendMenuW(menu, MF_STRING, kMenuBookmarks, L"Bookmarks\tCtrl+Shift+O");
+    AppendMenuW(menu, MF_STRING, kMenuDownloads, L"Downloads\tCtrl+J");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | page, kMenuZoomIn, L"Zoom in\tCtrl++");
     AppendMenuW(menu, MF_STRING | page, kMenuZoomOut, L"Zoom out\tCtrl+-");
     AppendMenuW(menu, MF_STRING, kMenuFullScreen, L"Full screen\tF11");
@@ -479,6 +535,7 @@ void BrowserWindow::ShowMainMenu() {
     AppendMenuW(menu, MF_STRING | page, kMenuPrint, L"Print\tCtrl+P");
     AppendMenuW(menu, MF_STRING | page, kMenuDevTools, L"Developer tools\tF12");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kMenuSettings, L"Settings");
     AppendMenuW(menu, MF_STRING, kMenuQuit, L"Exit");
 
     RECT client{};
@@ -507,6 +564,10 @@ void BrowserWindow::ShowMainMenu() {
         case kMenuPrint: if (tab && tab->webview()) tab->webview()->ExecuteScript(L"window.print()", nullptr); break;
         case kMenuDevTools: if (tab && tab->webview()) tab->webview()->OpenDevToolsWindow(); break;
         case kMenuQuit: run(Command::Quit); break;
+        case kMenuHistory: OpenPage(PageKind::History); break;
+        case kMenuBookmarks: OpenPage(PageKind::Bookmarks); break;
+        case kMenuDownloads: OpenPage(PageKind::Downloads); break;
+        case kMenuSettings: OpenPage(PageKind::Settings); break;
         default: break;
     }
 }
@@ -578,8 +639,14 @@ void BrowserWindow::CloseTab(TabId id) {
     DropPermissions(id);
     const bool was_active = model_.active_id() == id;
     model_.Close(id);
-    const auto doomed = std::move(tabs_[id]);
+    popups_.erase(id);
+    auto doomed = std::move(tabs_[id]);
     tabs_.erase(id);
+    // Closing the WebView would stop its downloads, so it stays until they end.
+    if (downloads_->TabBusy(id)) {
+        doomed->Drain();
+        draining_[id] = std::move(doomed);
+    }
     if (model_.empty()) {
         PostMessageW(hwnd_, WM_CLOSE, 0, 0);
         return;
@@ -688,6 +755,7 @@ void BrowserWindow::TabPopup(TabId opener, std::shared_ptr<PopupRequest> request
         if (!id) return;
         auto& tab = tabs_[id] = std::make_unique<Tab>(id, mode, environment, static_cast<TabHost&>(*this));
         tab->AdoptPopup(request);
+        popups_.insert(id);
         ActivateTab(id);
     });
 }
@@ -720,6 +788,8 @@ void BrowserWindow::TabFindResult(TabId id, int matches, int active) {
 
 void BrowserWindow::TabBrowserProcessGone(TabId id) {
     Post([this, id] {
+        downloads_->Abandon(id);
+        draining_.erase(id);
         auto* tab = FindTab(id);
         const auto* state = model_.Find(id);
         if (!tab || !state) return;

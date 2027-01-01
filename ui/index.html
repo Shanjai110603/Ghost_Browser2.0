@@ -14,13 +14,15 @@
   <div id="toolbar" role="toolbar" aria-label="Navigation">
     <button id="back" class="icon" title="Back (Alt+Left)" aria-label="Back"><svg viewBox="0 0 16 16"><path d="M13 8H3M7.5 3.5 3 8l4.5 4.5"/></svg></button>
     <button id="forward" class="icon" title="Forward (Alt+Right)" aria-label="Forward"><svg viewBox="0 0 16 16"><path d="M3 8h10M8.5 3.5 13 8l-4.5 4.5"/></svg></button>
-    <button id="reload" class="icon" title="Reload (Ctrl+R)" aria-label="Reload"><svg viewBox="0 0 16 16"><path id="reload-path" d="M13 8a5 5 0 1 1-1.6-3.700M13 2.5v3h-3"/></svg></button>
+    <button id="reload" class="icon" title="Reload (Ctrl+R)" aria-label="Reload"><svg viewBox="0 0 16 16"><path id="reload-path" d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3"/></svg></button>
     <form id="address-form">
       <span id="security" hidden></span>
       <span id="mode" hidden></span>
       <input id="address" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Search or enter address" placeholder="Search or enter address">
+      <button id="star" class="icon" type="button" hidden aria-pressed="false"><svg viewBox="0 0 16 16"><path d="m8 2 1.8 3.8 4.2.5-3.1 2.9.8 4.1L8 11.3l-3.7 2 .8-4.1L2 6.3l4.2-.5z"/></svg></button>
       <button id="zoom" type="button" hidden title="Reset zoom (Ctrl+0)"></button>
     </form>
+    <button id="downloads-button" class="icon" hidden aria-label="Downloads"><svg viewBox="0 0 16 16"><path d="M8 2v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg><span id="downloads-progress"></span></button>
     <button id="menu" class="icon" title="Menu" aria-label="Menu" aria-haspopup="menu"><svg viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h10"/></svg></button>
   </div>
   <div id="permission" class="infobar" role="alertdialog" aria-labelledby="permission-text" hidden>
@@ -35,12 +37,14 @@
     <button type="submit" id="find-next" class="icon" title="Next match" aria-label="Next match"><svg viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button>
     <button type="button" id="find-close" class="icon" title="Close" aria-label="Close find bar"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
   </form>
+  <div id="suggestions" role="listbox" aria-label="Suggestions" hidden></div>
 </header>
 
 <main id="newtab" hidden>
   <h1 id="newtab-title"></h1>
   <p id="newtab-text"></p>
   <form id="search-form"><input id="search" type="text" spellcheck="false" autocomplete="off" aria-label="Search the web" placeholder="Search or enter address"></form>
+  <div id="newtab-bookmarks" class="tiles" hidden></div>
   <div id="modes">
     <button data-mode="normal"><strong>Normal</strong><span>Keeps you signed in. Tabs come back next time.</span></button>
     <button data-mode="stealth"><strong>Stealth</strong><span>Cookies and cache are dropped when its tabs close.</span></button>
@@ -52,6 +56,47 @@
   <p>The tab's process ended unexpectedly. Your other tabs are not affected.</p>
   <button id="crashed-reload" class="primary">Reload page</button>
 </main>
+
+<main id="history" class="page" hidden>
+  <div class="head"><h1>History</h1><input id="history-search" type="text" spellcheck="false" autocomplete="off" aria-label="Search history" placeholder="Search history"><button id="history-clear" class="outline">Clear browsing data</button></div>
+  <div id="history-list"></div>
+  <button id="history-more" class="outline" hidden>Show more</button>
+</main>
+<main id="bookmarks" class="page" hidden>
+  <div class="head"><h1>Bookmarks</h1><input id="bookmarks-search" type="text" spellcheck="false" autocomplete="off" aria-label="Search bookmarks" placeholder="Search bookmarks"><button id="bookmarks-import" class="outline">Import</button><button id="bookmarks-export" class="outline">Export</button></div>
+  <div id="bookmarks-list"></div>
+</main>
+<main id="downloads" class="page" hidden>
+  <div class="head"><h1>Downloads</h1><button id="downloads-clear" class="outline">Clear finished</button></div>
+  <p class="hint">Clearing the list keeps the files. Downloads from private tabs leave this list when you close the browser, but their files stay.</p>
+  <div id="downloads-list"></div>
+</main>
+<main id="settings" class="page" hidden>
+  <div class="head"><h1>Settings</h1></div>
+  <section>
+    <h2>Browsing</h2>
+    <label class="row"><span>Search engine</span><select data-setting="search"></select></label>
+    <label class="row"><span>Open my tabs from last time<small>Only Normal tabs come back.</small></span><input type="checkbox" data-setting="restoreTabs"></label>
+    <label class="row"><span>Ask where to save each download</span><input type="checkbox" data-setting="askDownload"></label>
+  </section>
+  <section>
+    <h2>History</h2>
+    <label class="row"><span>Remember pages I visit<small>Stealth and Isolated tabs are never recorded.</small></span><input type="checkbox" data-setting="saveHistory"></label>
+    <label class="row"><span>Delete history after</span><select data-setting="historyDays"><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">1 year</option><option value="0">Never</option></select></label>
+  </section>
+  <section id="clear-data">
+    <h2>Clear browsing data</h2>
+    <label class="row"><span>Time range</span><select id="clear-hours"><option value="1">Last hour</option><option value="24">Last 24 hours</option><option value="168">Last 7 days</option><option value="0">All time</option></select></label>
+    <label class="row"><span>History</span><input type="checkbox" id="clear-history" checked></label>
+    <label class="row"><span>List of finished downloads<small>Clears the whole list. The files stay.</small></span><input type="checkbox" id="clear-downloads"></label>
+    <label class="row"><span>Cookies and site data<small>Signs you out of most websites.</small></span><input type="checkbox" id="clear-site-data"></label>
+    <label class="row"><span>Cached files</span><input type="checkbox" id="clear-cache" checked></label>
+    <div class="row"><span></span><button id="clear-run" class="primary">Clear data</button></div>
+  </section>
+  <p class="hint" id="version"></p>
+</main>
+<div id="notice" role="status" hidden></div>
 <script src="ui.js"></script>
+<script src="pages.js"></script>
 </body>
 </html>

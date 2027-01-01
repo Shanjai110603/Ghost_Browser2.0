@@ -1,0 +1,49 @@
+#include "core/settings.h"
+
+
+namespace ghost {
+namespace {
+constexpr SearchEngine kEngines[] = {
+    {"duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q=%s"},
+    {"brave", "Brave Search", "https://search.brave.com/search?q=%s"},
+    {"startpage", "Startpage", "https://www.startpage.com/sp/search?query=%s"},
+    {"google", "Google", "https://www.google.com/search?q=%s"},
+    {"bing", "Bing", "https://www.bing.com/search?q=%s"},
+};
+bool SetBool(bool& out, std::string_view value) {
+    if (value != "true" && value != "false") return false;
+    out = value == "true";
+    return true;
+}
+}  // namespace
+
+std::span<const SearchEngine> SearchEngines() { return kEngines; }
+
+std::string_view Settings::SearchUrl() const {
+    for (const auto& e : kEngines)
+        if (e.id == search) return e.url;
+    return kEngines[0].url;
+}
+
+bool ApplySetting(Settings& s, std::string_view name, std::string_view value) {
+    if (name == "restoreTabs") return SetBool(s.restore_tabs, value);
+    if (name == "saveHistory") return SetBool(s.save_history, value);
+    if (name == "askDownload") return SetBool(s.ask_download, value);
+    if (name == "search") {
+        for (const auto& e : kEngines) {
+            if (e.id != value) continue;
+            s.search = value;
+            return true;
+        }
+    }
+    if (name == "historyDays") {
+        for (const int days : {0, 7, 30, 90, 365}) {
+            if (value != std::to_string(days)) continue;
+            s.history_days = days;
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace ghost

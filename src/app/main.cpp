@@ -60,6 +60,7 @@ int RunSelfTest(HINSTANCE instance, int show) {
         BrowserWindow window(instance);
         SelfTest test(window, report);
         if (!window.Create(show)) return Fail(L"The browser window could not be created.");
+        test.UseDownloadFolder(folder / L"downloads");
         window.Start("", false);
         test.Start();
         MessageLoop();

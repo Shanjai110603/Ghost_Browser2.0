@@ -6,7 +6,7 @@ const { chromium } = require('playwright');
 
 const tab = (id, over = {}) => ({ id, mode: 'normal', page: 'web', url: `https://site${id}.test/`, host: `site${id}.test`, title: `Site ${id}`,
   favicon: '', security: 'secure', loading: false, canGoBack: false, canGoForward: false, audible: false, muted: false, zoom: 100, ...over });
-const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permission: null, find: { matches: 0, active: 0 }, ...over });
+const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permission: null, find: { matches: 0, active: 0 }, bookmarked: false, downloads: { active: 0, percent: -1 }, ...over });
 
 (async () => {
   const browser = await chromium.launch();
@@ -97,6 +97,83 @@ const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permi
   await page.click('[data-mode=isolated]');
   assert.deepEqual(await take(page, 'newTab'), [{ cmd: 'newTab', mode: 'isolated' }]);
 
+  // Suggestions: overlay height, keyboard, no stale answers
+  await push(page, state([tab(1)], 1, { bookmarked: true }));
+  assert.equal(await page.getAttribute('#star', 'aria-pressed'), 'true');
+  await page.fill('#address', 'gh');
+  await page.waitForFunction(() => window.sent.some(m => m.cmd === 'suggest' && m.text === 'gh'));
+  await push(page, { type: 'suggestions', text: 'old', items: [{ url: 'https://x.test/', title: 'x', bookmarked: false }] });
+  assert.equal(await page.isVisible('#suggestions'), false);
+  await push(page, { type: 'suggestions', text: 'gh', items: [{ url: 'https://ghost.test/', title: '<b>Ghost</b>', bookmarked: true }, { url: 'https://gh.test/', title: '', bookmarked: false }] });
+  assert.ok((await take(page, 'layout')).at(-1).overlay > 40);
+  await page.press('#address', 'ArrowDown');
+  assert.equal(await page.inputValue('#address'), 'https://ghost.test/');
+  await page.press('#address', 'ArrowUp');
+  assert.equal(await page.inputValue('#address'), 'gh');
+  await page.press('#address', 'ArrowUp');
+  await page.press('#address', 'Enter');
+  assert.deepEqual(await take(page, 'navigate'), [{ cmd: 'navigate', text: 'https://gh.test/' }]);
+  assert.equal(await page.isVisible('#suggestions'), false);
+  await push(page, state([tab(1, { mode: 'stealth' })], 1));
+  assert.equal(await page.isVisible('#star'), false, 'private tabs cannot be bookmarked');
+
+  // Risky download prompt
+  await push(page, state([tab(1)], 1, { permission: { request: 3, origin: 'https://a.test', kind: 'riskyDownload', detail: 'setup.exe' } }));
+  assert.match(await page.innerText('#permission-text'), /setup\.exe.*can run programs/);
+  assert.equal(await page.innerText('#permission-allow'), 'Keep');
+
+  // History
+  const built = (name, over = {}) => state([tab(1, { page: name, url: '', title: '' })], 1, over);
+  await push(page, built('history'));
+  assert.deepEqual(await take(page, 'loadHistory'), [{ cmd: 'loadHistory', text: '', index: 0 }]);
+  const now = Math.floor(Date.now() / 1000);
+  await push(page, { type: 'history', query: '', offset: 0, more: true, items: [{ url: 'https://a.test/', title: '<i>A</i>', time: now }, { url: 'https://b.test/', title: 'B', time: now - 5 * 86400 }] });
+  assert.equal(await page.locator('#history-list h2').count(), 2);
+  assert.equal(await page.locator('#history-list .link span').first().innerText(), '<i>A</i>');
+  await page.click('#history-more');
+  assert.deepEqual(await take(page, 'loadHistory'), [{ cmd: 'loadHistory', text: '', index: 2 }]);
+  await page.locator('#history-list .small').first().click();
+  assert.deepEqual(await take(page, 'removeHistory'), [{ cmd: 'removeHistory', text: 'https://a.test/' }]);
+  await page.locator('#history-list .link').first().click({ modifiers: ['Control'] });
+  assert.deepEqual(await take(page, 'openUrl'), [{ cmd: 'openUrl', text: 'https://b.test/', background: true }]);
+
+  // Bookmarks: search, edit, remove
+  await push(page, built('bookmarks'));
+  await push(page, { type: 'bookmarks', items: [{ id: 4, url: 'https://a.test/', title: 'Alpha', folder: '' }, { id: 5, url: 'https://b.test/', title: 'Beta', folder: 'Work' }] });
+  await page.fill('#bookmarks-search', 'work');
+  assert.equal(await page.locator('#bookmarks-list .item').count(), 1);
+  await page.locator('#bookmarks-list .small').first().click();
+  await page.fill('#bookmarks-list form input >> nth=0', 'Beta 2');
+  await page.press('#bookmarks-list form input >> nth=0', 'Enter');
+  assert.deepEqual(await take(page, 'editBookmark'), [{ cmd: 'editBookmark', request: 5, text: 'Beta 2', name: 'Work' }]);
+  await push(page, { type: 'changed', what: 'bookmarks' });
+  assert.equal((await take(page, 'loadBookmarks')).length, 1);
+
+  // Downloads
+  const dl = (id, over) => ({ id, name: `file${id}.zip`, from: 'https://a.test', mode: 'normal', state: 'active', received: 512000, total: 1024000, time: now, ...over });
+  await push(page, built('downloads', { downloads: { active: 1, percent: 50 } }));
+  await push(page, { type: 'downloads', items: [dl(2), dl(1, { state: 'done', mode: 'stealth' })] });
+  assert.equal(await page.locator('#downloads-list .download').count(), 2);
+  assert.equal(await page.isVisible('#downloads-button'), true);
+  await page.click('[aria-label="Cancel file2.zip"]');
+  assert.deepEqual(await take(page, 'downloadAction'), [{ cmd: 'downloadAction', request: 2, name: 'cancel' }]);
+  await push(page, { type: 'downloads', items: [] });
+  assert.equal(await page.locator('#downloads-list .empty').count(), 1);
+
+  // Settings
+  const settings = { type: 'settings', version: 'Ghost Browser 2.0', engines: [{ id: 'duckduckgo', name: 'DuckDuckGo' }, { id: 'brave', name: 'Brave Search' }],
+    values: { search: 'brave', restoreTabs: true, saveHistory: false, askDownload: false, historyDays: '30' } };
+  await push(page, built('settings'));
+  await push(page, settings);
+  assert.equal(await page.inputValue('[data-setting=search]'), 'brave');
+  assert.equal(await page.isChecked('[data-setting=saveHistory]'), false);
+  await page.check('[data-setting=saveHistory]');
+  assert.deepEqual(await take(page, 'setSetting'), [{ cmd: 'setSetting', name: 'saveHistory', text: 'true' }]);
+  await page.click('#clear-run');
+  assert.deepEqual(await take(page, 'clearData'), [{ cmd: 'clearData', hours: 1, history: true, downloads: false, siteData: false, cache: true }]);
+  await push(page, { type: 'notice', text: 'Done' });
+  assert.equal(await page.isEnabled('#clear-run'), true);
+
   // Many tabs must not overflow the window
   await push(page, state(Array.from({ length: 20 }, (_, i) => tab(i + 1)), 3));
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.getElementById('new-tab').getBoundingClientRect().right <= innerWidth));
@@ -110,6 +187,20 @@ const state = (tabs, active, over = {}) => ({ type: 'state', tabs, active, permi
       await push(p, state([tab(1, { title: 'Example Domain', security: 'notSecure', loading: true, zoom: 125, canGoBack: true }), ...demo.slice(1)], 1, { permission: { request: 1, origin: 'https://meet.test', kind: 'camera' } }));
       await p.evaluate(() => window.receive({ type: 'openFind' }));
       await p.locator('#chrome').screenshot({ path: path.join(shots, `toolbar-${scheme}.png`) });
+      const show = async (name, message, over) => {
+        await push(p, built(name, over));
+        await push(p, message);
+        await p.screenshot({ path: path.join(shots, `${name}-${scheme}.png`) });
+      };
+      const marks = ['News', 'Mail', 'Music', 'Maps', 'Recipes'].map((t, i) => ({ id: i + 1, url: `https://www.${t.toLowerCase()}.test/`, title: t, folder: i > 2 ? 'Home / Cooking' : '' }));
+      await show('newtab', { type: 'bookmarks', items: marks });
+      await show('bookmarks', { type: 'bookmarks', items: marks });
+      await show('history', { type: 'history', query: '', offset: 0, more: true, items: marks.map((m, i) => ({ ...m, title: `${m.title} front page`, time: now - i * 30000 })) });
+      await show('downloads', { type: 'downloads', items: [dl(3), dl(2, { state: 'done' }), dl(1, { state: 'failed', mode: 'isolated' })] }, { downloads: { active: 1, percent: 50 } });
+      await show('settings', settings);
+      await p.fill('#address', 'ma');
+      await push(p, { type: 'suggestions', text: 'ma', items: [{ ...marks[1], bookmarked: true }, { ...marks[3], title: 'Maps and directions for everywhere', bookmarked: false }] });
+      await p.screenshot({ path: path.join(shots, `suggest-${scheme}.png`) });
     }
   }
   await browser.close();

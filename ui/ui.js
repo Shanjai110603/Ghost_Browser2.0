@@ -22,12 +22,15 @@ const MODES = {
   stealth: ['Stealth tab', 'Cookies, cache and history from Stealth tabs are kept in memory and dropped when the last one closes. Websites and your network can still see your visits.'],
   isolated: ['Isolated tab', 'This tab shares nothing with your other tabs. Its folder is deleted when you close it. Websites and your network can still see your visits.'],
 };
+const PAGES = { history: 'History', bookmarks: 'Bookmarks', downloads: 'Downloads', settings: 'Settings' };
+const builtIn = tab => tab.page === 'newtab' || tab.page in PAGES;
 const RELOAD_ICON = $('reload-path').getAttribute('d');
 const STOP_ICON = 'm4 4 8 8M12 4l-8 8';
 
-let state = { tabs: [], active: 0, permission: null, find: { matches: 0, active: 0 } };
+let state = { tabs: [], active: 0, permission: null, find: { matches: 0, active: 0 }, bookmarked: false, downloads: { active: 0, percent: -1 } };
 let editing = false;      // the user changed the address text
 let shownTab = 0;
+let shownPage = '';
 const active = () => state.tabs.find(t => t.id === state.active);
 
 // ── Tabs ─────────────────────────────────────────────────────
@@ -96,7 +99,7 @@ function renderTabs() {
     existing.delete(tab.id);
     if (box.children[i] !== el) box.insertBefore(el, box.children[i] ?? null);
     const selected = tab.id === state.active;
-    const title = tab.title || (tab.page === 'newtab' ? MODES[tab.mode][0] : tab.url) || 'Loading';
+    const title = tab.title || (tab.page === 'newtab' ? MODES[tab.mode][0] : PAGES[tab.page] ?? tab.url) || 'Loading';
     el.className = `tab ${tab.mode}${tab.loading ? ' loading' : ''}`;
     el.setAttribute('aria-selected', selected);
     el.tabIndex = selected ? 0 : -1;
@@ -122,13 +125,22 @@ function renderTabs() {
 function renderToolbar(tab) {
   const address = $('address');
   if (tab.id !== shownTab) { editing = false; shownTab = tab.id; }
-  const shown = tab.page === 'newtab' ? '' : tab.url;
+  const shown = builtIn(tab) ? '' : tab.url;
   if (!editing && address.value !== shown) address.value = shown;
   if (document.activeElement !== address) address.scrollLeft = 0;  // keep the site name visible
 
   $('back').disabled = !tab.canGoBack;
   $('forward').disabled = !tab.canGoForward;
-  $('reload').disabled = tab.page === 'newtab';
+  $('reload').disabled = builtIn(tab);
+  const canBookmark = tab.mode === 'normal' && tab.page === 'web' && /^https?:/.test(tab.url);
+  $('star').hidden = !canBookmark;
+  $('star').setAttribute('aria-pressed', state.bookmarked);
+  $('star').title = state.bookmarked ? 'Remove bookmark (Ctrl+D)' : 'Bookmark this page (Ctrl+D)';
+  $('star').setAttribute('aria-label', $('star').title);
+  const { active: running, percent } = state.downloads;
+  $('downloads-button').hidden = running === 0;
+  $('downloads-button').title = `${running} download${running === 1 ? '' : 's'} running (Ctrl+J)`;
+  $('downloads-progress').style.width = `${percent < 0 ? 100 : percent}%`;
   $('reload-path').setAttribute('d', tab.loading ? STOP_ICON : RELOAD_ICON);
   $('reload').title = tab.loading ? 'Stop' : 'Reload (Ctrl+R)';
   $('reload').setAttribute('aria-label', tab.loading ? 'Stop' : 'Reload');
@@ -152,15 +164,25 @@ function renderPage(tab) {
   const wasHidden = $('newtab').hidden;
   $('newtab').hidden = tab.page !== 'newtab';
   $('crashed').hidden = tab.page !== 'crashed';
+  for (const name in PAGES) $(name).hidden = tab.page !== name;
   $('newtab-title').textContent = MODES[tab.mode][0];
   $('newtab-text').textContent = MODES[tab.mode][1];
   if (wasHidden) $('search').value = '';
+  const key = `${tab.id} ${tab.page}`;
+  if (key !== shownPage) { shownPage = key; loadPage(tab); }
 }
 
 function renderBars() {
   const ask = state.permission;
   $('permission').hidden = !ask;
-  if (ask) $('permission-text').textContent = `${ask.origin || 'This page'} wants to ${PERMISSIONS[ask.kind] ?? 'use a restricted feature'}.`;
+  if (ask) {
+    const risky = ask.kind === 'riskyDownload';
+    $('permission-text').textContent = risky
+      ? `“${ask.detail}” from ${ask.origin || 'this page'} can run programs on your PC. Keep it only if you trust where it came from.`
+      : `${ask.origin || 'This page'} wants to ${PERMISSIONS[ask.kind] ?? 'use a restricted feature'}.`;
+    $('permission-allow').textContent = risky ? 'Keep' : 'Allow once';
+    $('permission-deny').textContent = risky ? 'Discard' : 'Block';
+  }
   const { matches, active: at } = state.find;
   $('find-count').textContent = !$('find-text').value ? '' : matches > 0 ? `${at} of ${matches}` : 'No matches';
 }
@@ -170,6 +192,7 @@ function render() {
   renderTabs();
   renderBars();
   if (!tab) return;
+  if (tab.page !== 'web') closeFind();
   renderToolbar(tab);
   renderPage(tab);
 }
@@ -193,6 +216,8 @@ host.addEventListener('message', ({ data }) => {
       break;
     case 'focusAddress': $('address').focus(); $('address').select(); break;
     case 'openFind': openFind(); break;
+    case 'suggestions': showSuggestions(data); break;
+    default: pageMessage(data);
   }
 });
 
@@ -202,6 +227,8 @@ const clicks = {
   back: () => send('back'),
   forward: () => send('forward'),
   reload: () => send(active()?.loading ? 'stop' : 'reload'),
+  star: () => send('toggleBookmark'),
+  'downloads-button': () => send('openPage', { name: 'downloads' }),
   menu: () => send('menu'),
   zoom: () => send('zoomReset'),
   'find-previous': () => send('findPrevious'),
@@ -216,10 +243,67 @@ $('permission-allow').addEventListener('click', answer(true));
 $('permission-deny').addEventListener('click', answer(false));
 
 const address = $('address');
-address.addEventListener('input', () => { editing = true; });
-address.addEventListener('blur', () => { address.scrollLeft = 0; });
+// Suggestions come only from this PC: bookmarks and history. Nothing is sent
+// to a search engine while typing.
+let suggestions = [], chosen = -1, suggestTimer = 0, typed = '';
+function closeSuggestions() {
+  clearTimeout(suggestTimer);
+  suggestions = [];
+  chosen = -1;
+  $('suggestions').hidden = true;
+  reportLayout();
+}
+function showSuggestions({ text, items }) {
+  if (document.activeElement !== address || text !== address.value || !editing) return;
+  typed = text;
+  suggestions = items;
+  chosen = -1;
+  $('suggestions').replaceChildren(...items.map((item, i) => {
+    const row = document.createElement('div');
+    row.className = 'suggestion';
+    row.setAttribute('role', 'option');
+    const kind = Object.assign(document.createElement('span'), { className: 'kind', textContent: item.bookmarked ? '★' : '' });
+    const title = Object.assign(document.createElement('span'), { className: 'title', textContent: item.title || item.url });
+    const url = Object.assign(document.createElement('span'), { className: 'url', textContent: item.url });
+    row.append(kind, title, url);
+    row.addEventListener('mousedown', e => e.preventDefault());  // keep the focus
+    row.addEventListener('click', () => go(suggestions[i].url));
+    return row;
+  }));
+  $('suggestions').hidden = items.length === 0;
+  reportLayout();
+}
+function choose(step) {
+  const count = suggestions.length + 1;
+  chosen = (chosen + 1 + step + count) % count - 1;
+  [...$('suggestions').children].forEach((row, i) => row.setAttribute('aria-selected', i === chosen));
+  address.value = chosen < 0 ? typed : suggestions[chosen].url;
+}
+function go(text) {
+  closeSuggestions();
+  if (!text.trim()) return;
+  editing = false;
+  send('navigate', { text });
+}
+address.addEventListener('input', () => {
+  editing = true;
+  clearTimeout(suggestTimer);
+  if (!address.value.trim()) return closeSuggestions();
+  suggestTimer = setTimeout(() => send('suggest', { text: address.value }), 60);
+});
+address.addEventListener('blur', () => { address.scrollLeft = 0; closeSuggestions(); });
 address.addEventListener('keydown', e => {
+  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && suggestions.length) {
+    e.preventDefault();
+    choose(e.key === 'ArrowDown' ? 1 : -1);
+    return;
+  }
   if (e.key !== 'Escape') return;
+  if (suggestions.length) {
+    address.value = typed;
+    closeSuggestions();
+    return;
+  }
   editing = false;
   render();
   if (active()?.page === 'web') send('focusPage'); else address.select();
@@ -229,9 +313,7 @@ address.addEventListener('mousedown', () => { pressedWhileFocused = document.act
 address.addEventListener('mouseup', () => { if (!pressedWhileFocused && address.selectionStart === address.selectionEnd) address.select(); });
 $('address-form').addEventListener('submit', e => {
   e.preventDefault();
-  if (!address.value.trim()) return;
-  editing = false;
-  send('navigate', { text: address.value });
+  go(address.value);
 });
 $('search-form').addEventListener('submit', e => {
   e.preventDefault();
@@ -249,6 +331,8 @@ document.addEventListener('dragover', e => e.preventDefault());
 document.addEventListener('drop', e => e.preventDefault());
 
 // The browser places web pages below the toolbar, so it needs its height.
-new ResizeObserver(() => send('layout', { height: Math.ceil($('chrome').getBoundingClientRect().height) })).observe($('chrome'));
-addEventListener('resize', render);
-send('ready');
+function reportLayout() {
+  const overlay = $('suggestions').hidden ? 0 : Math.ceil($('suggestions').getBoundingClientRect().height);
+  send('layout', { height: Math.ceil($('chrome').getBoundingClientRect().height), overlay });
+}
+new ResizeObserver(reportLayout).observe($('chrome'));
