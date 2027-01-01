@@ -9,5 +9,14 @@ add_library(ghost_networking STATIC
 )
 target_include_directories(ghost_networking PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(ghost_networking PUBLIC
-    ghost_ipc spdlog::spdlog OpenSSL::SSL OpenSSL::Crypto CURL::libcurl
+    ghost_ipc
+    ghost_memory
+    spdlog::spdlog
+    OpenSSL::SSL
+    OpenSSL::Crypto
+    CURL::libcurl
 )
+# Windows: Winsock2 for TorController/SSHSocksProxy, Bcrypt for random
+if(WIN32)
+    target_link_libraries(ghost_networking PUBLIC ws2_32 Bcrypt)
+endif()

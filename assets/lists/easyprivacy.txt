@@ -1,0 +1,36 @@
+! Ghost Browser EasyPrivacy Stub
+! Real EasyPrivacy from https://easylist.to/easylist/easyprivacy.txt
+! Download and replace this file before production use.
+! This stub contains common privacy/tracker domains for testing.
+
+[Adblock Plus 2.0]
+! version: 202506110001
+! title: Ghost Browser EasyPrivacy (Stub)
+
+||hotjar.com^$third-party
+||mixpanel.com^$third-party
+||segment.com^$third-party
+||heap.io^$third-party
+||fullstory.com^$third-party
+||mouseflow.com^$third-party
+||smartlook.com^$third-party
+||clarity.ms^$third-party
+||logrocket.com^$third-party
+||inspectlet.com^$third-party
+||quantserve.com^$third-party
+||chartbeat.com^$third-party
+||newrelic.com^$third-party
+||nr-data.net^$third-party
+||pingdom.net^$third-party
+||facebook.com/tr^$third-party
+||connect.facebook.net^$third-party,script
+||platform.twitter.com^$third-party,script
+||static.ads-twitter.com^$third-party
+||ads.linkedin.com^$third-party
+||snap.licdn.com^$third-party
+||bat.bing.com^$third-party
+||tr.snapchat.com^$third-party
+||t.co/^$third-party,image
+||cdn.amplitude.com^$third-party,script
+||cdn.segment.com^$third-party,script
+||cdn.mxpnl.com^$third-party,script

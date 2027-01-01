@@ -108,6 +108,7 @@ endif()
 # Order matters: dependencies first
 add_subdirectory(src/ipc)
 add_subdirectory(src/memory)
+add_subdirectory(src/networking)
 add_subdirectory(src/fingerprint)
 add_subdirectory(src/storage)
 add_subdirectory(src/isolation)

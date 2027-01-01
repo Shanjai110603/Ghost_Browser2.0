@@ -1,0 +1,35 @@
+! Ghost Browser EasyList Stub
+! Real EasyList from https://easylist.to/easylist/easylist.txt
+! Download and replace this file before production use.
+! This stub contains a minimal set of common ad/tracker domains for testing.
+
+[Adblock Plus 2.0]
+! version: 202506110001
+! title: Ghost Browser EasyList (Stub)
+
+||doubleclick.net^
+||googleadservices.com^
+||googlesyndication.com^
+||google-analytics.com^
+||adnxs.com^
+||advertising.com^
+||amazon-adsystem.com^
+||2mdn.net^
+||adsystem.com^
+||scorecardresearch.com^$third-party
+||omniture.com^$third-party
+||pubmatic.com^
+||rubiconproject.com^
+||openx.net^
+||rlcdn.com^$third-party
+||moatads.com^
+||taboola.com^
+||outbrain.com^
+||zemanta.com^
+||criteo.com^
+||criteo.net^
+||flashtalking.com^
+||adsafeprotected.com^
+||moatpixel.com^
+||doubleverify.com^
+||ias.com^
